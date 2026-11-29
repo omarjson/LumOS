@@ -185,30 +185,37 @@ jobs:
               -m 3072 -smp 2 "${ACCEL[@]}" \
               -kernel work/iso/casper/vmlinuz \
               -initrd work/iso/casper/initrd \
-              -append "quiet splash console=ttyS0,115200n8 ---" \
+              -append "console=ttyS0,115200n8 systemd.show_status=1 ---" \
               -drive file="$ISO_NAME",media=cdrom,readonly=on \
               -display none -vga std \
               -serial "file:$SERIAL_LOG" \
               -no-reboot || echo "QEMU exited (timeout or guest halt); assertions follow"
 
-          echo "--- last 120 serial lines ---"
-          tail -120 "$SERIAL_LOG" || true
+          # systemd colours its console output, so strip ANSI before asserting.
+          SERIAL_CLEAN=qemu-serial.clean.log
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$SERIAL_LOG" > "$SERIAL_CLEAN" || true
 
-          if grep -qE 'Reached target (Graphical Interface|graphical\.target)' "$SERIAL_LOG"; then
+          echo "--- last 120 serial lines ---"
+          tail -120 "$SERIAL_CLEAN" || true
+
+          if grep -qE 'Reached target (Graphical Interface|graphical\.target)' "$SERIAL_CLEAN"; then
             echo "PASS: guest reached graphical.target"
           else
             echo "::error::guest never reached graphical.target; see the qemu-test-log artifact."
             exit 1
           fi
 
-          # Xubuntu's live session opens an autologin lightdm session.
-          if grep -qEi 'lightdm-autologin|autologin.*session opened|Session opened for user' "$SERIAL_LOG"; then
-            echo "PASS: autologin session started"
+          # PAM session lines go to /var/log/auth.log, not the console, so the
+          # serial log can only show the display manager starting. lightdm
+          # starting alongside graphical.target is the strongest console-level
+          # evidence that the live desktop came up.
+          if grep -qEi '(Starting|Started) .*lightdm' "$SERIAL_CLEAN"; then
+            echo "PASS: lightdm display manager started"
           elif grep -q 'KVM_AVAILABLE' .kvm-state; then
-            echo "::error::graphical.target reached but no autologin session appeared."
+            echo "::error::graphical.target reached but lightdm never started."
             exit 1
           else
-            echo "::warning::no autologin line found under TCG within the timeout; not failing the build."
+            echo "::warning::no lightdm line found under TCG within the timeout; not failing the build."
           fi
 
           # The wizard check is asserted on the enabled unit, not on a screenshot:
@@ -302,7 +309,9 @@ jobs:
           name: qemu-test-log
           if-no-files-found: warn
           retention-days: 14
-          path: qemu-serial.log
+          path: |
+            qemu-serial.log
+            qemu-serial.clean.log
 
       # --- Section 12, step 9 ------------------------------------------------
       - name: Publish release assets on v1.0 tag

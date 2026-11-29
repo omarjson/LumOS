@@ -78,10 +78,13 @@ The nine steps below are Section 12, in order.
    cap, serial log captured. The base ISO's GRUB menu lives inside the EFI boot
    image, so its kernel command line cannot be amended from the ISO tree: the
    test boots the image's own `casper/vmlinuz` + `casper/initrd` directly with
-   `console=ttyS0,115200n8` and the ISO attached as the live medium, and a
+   `console=ttyS0,115200n8 systemd.show_status=1` (no `quiet splash`, so target
+   transitions reach the serial log) and the ISO attached as the live medium, and a
    `xorriso -report_el_torito` check confirms the rebuild kept the base ISO's
    boot equipment. Fails when the guest never reaches `graphical.target`; fails
-   on a missing autologin session when KVM was used and only warns under TCG.
+   when `lightdm` never starts under KVM and only warns under TCG (PAM session
+   lines go to `/var/log/auth.log`, not the console, so a logged-in desktop
+   cannot be asserted from serial). ANSI codes are stripped before matching.
    The serial log is uploaded on success *and* failure. Real UEFI firmware
    handoff is not exercised by CI.
 8. **Split** - `SHA256SUMS` for the whole ISO, `split -b 1900M -d
