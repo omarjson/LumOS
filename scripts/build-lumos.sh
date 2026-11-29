@@ -1,0 +1,435 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# LumOS v1 ISO builder.
+#
+# Implements Section 12, step 6 of LumOS-AI-Agent-Prompt.md:
+#   unpack ISO -> unpack squashfs -> chroot install the LumOS package set ->
+#   copy the LumOS layer -> Hermes skeleton (Section 3, per-user design) ->
+#   Ollama + Qwen 3.5 0.8B Q4_K_M model cache -> clean apt ->
+#   repack squashfs with xz -> rebuild the ISO with xorriso, volume ID LumOS-v1-FULL.
+#
+# Must run as root: it mounts, chroots, and unsquashes with ownership preserved.
+# Every command is appended to BUILD-LOG.txt.
+#
+# Usage:
+#   sudo bash scripts/build-lumos.sh --base base.iso --output LumOS-v1-FULL.iso
+#
+# Options:
+#   --base PATH        verified Xubuntu 24.04.3 live ISO (required)
+#   --output PATH      ISO to write (default: LumOS-v1-FULL.iso)
+#   --work DIR         scratch directory (default: <repo>/work)
+#   --log PATH         build log (default: <repo>/BUILD-LOG.txt)
+#   --serial-console   add console=ttyS0 to the ISO boot entries so CI can
+#                      assert on the QEMU serial log (harmless on hardware)
+#   --skip-hermes      DEBUG ONLY: do not bake the Hermes skeleton
+#   --skip-ollama      DEBUG ONLY: do not bake Ollama or the local model
+#   -h, --help         this text
+#
+# The debug skips exist so a broken network step can be isolated; a release
+# build must not use them (Section 3 and Section 4 make both mandatory).
+
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+
+# Pinned base image (Section 2). Rotating point releases: bump all three values
+# here and in .github/workflows/build-lumos.yml in the same commit.
+BASE_SHA256="${LUMOS_BASE_SHA256:-b61e083d8a5ab003bad6ef7ea31ec21d7bfdf19b99d75987ab3fa3bbe85ec1bf}"
+BASE_SIZE="${LUMOS_BASE_SIZE:-4312426496}"
+
+VOLID="LumOS-v1-FULL"
+DISK_INFO_NAME="LumOS 1.0 LTS"
+
+# Qwen 3.5 0.8B Q4_K_M (~533 MB, Section 4). No 0.6B, no 1.7B: those sizes do
+# not exist in the 3.5 family.
+OLLAMA_MODEL="${LUMOS_MODEL:-hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M}"
+OLLAMA_MODEL_FALLBACK="${LUMOS_MODEL_FALLBACK:-hf.co/mradermacher/Qwen3.5-0.8B-Base-GGUF:Q4_K_M}"
+OLLAMA_MODELS_DIR="/usr/share/ollama/.ollama/models"
+
+HERMES_SKEL="/opt/lumos/hermes-skel"
+
+MIN_FREE_GB=20
+
+BASE_ISO=""
+OUTPUT_ISO="$PWD/LumOS-v1-FULL.iso"
+WORK_DIR="$REPO_ROOT/work"
+LOG_FILE="$REPO_ROOT/BUILD-LOG.txt"
+SERIAL_CONSOLE=0
+SKIP_HERMES=0
+SKIP_OLLAMA=0
+
+# Package set added on top of Xubuntu (Section 12, step 6). Xfce is already the
+# desktop; never ubuntu-desktop, never gnome-shell.
+PACKAGES=(
+  xfce4
+  xfce4-goodies
+  plank
+  ulauncher
+  vlc
+  cheese
+  python3-gi
+  gir1.2-gtk-3.0
+  curl
+  ca-certificates
+  git
+)
+
+ISO_TREE=""
+ROOTFS=""
+MOUNTS=()
+
+usage() {
+  sed -n '3,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+log() {
+  local line
+  line="[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] $*"
+  printf '%s\n' "$line" >>"$LOG_FILE"
+  printf '%s\n' "$line" >&2
+}
+
+die() {
+  log "FATAL: $*"
+  exit 2
+}
+
+# Run a command, log it, and tee its output into the build log.
+run() {
+  log "\$ $*"
+  "$@" 2>&1 | tee -a "$LOG_FILE"
+}
+
+on_err() {
+  local rc=$1 line=$2
+  log "FATAL: command on line $line exited with status $rc"
+  log "See $LOG_FILE for the full command log."
+  exit "$rc"
+}
+
+unmount_all() {
+  local i
+  for (( i=${#MOUNTS[@]}-1 ; i>=0 ; i-- )); do
+    if mountpoint -q "${MOUNTS[$i]}" 2>/dev/null; then
+      umount "${MOUNTS[$i]}" 2>/dev/null || umount -l "${MOUNTS[$i]}" 2>/dev/null || true
+    fi
+  done
+  MOUNTS=()
+}
+
+cleanup() {
+  unmount_all
+}
+trap 'on_err $? ${LINENO}' ERR
+trap cleanup EXIT
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) BASE_ISO="${2:?--base needs a path}"; shift 2 ;;
+    --output) OUTPUT_ISO="${2:?--output needs a path}"; shift 2 ;;
+    --work) WORK_DIR="${2:?--work needs a path}"; shift 2 ;;
+    --log) LOG_FILE="${2:?--log needs a path}"; shift 2 ;;
+    --serial-console) SERIAL_CONSOLE=1; shift ;;
+    --skip-hermes) SKIP_HERMES=1; shift ;;
+    --skip-ollama) SKIP_OLLAMA=1; shift ;;
+    -h|--help) usage 0 ;;
+    *) printf 'Unknown option: %s\n\n' "$1" >&2; usage 1 ;;
+  esac
+done
+
+if [ -z "$BASE_ISO" ]; then
+  printf 'error: --base is required\n\n' >&2
+  usage 1
+fi
+
+BASE_ISO="$(realpath -m -- "$BASE_ISO")"
+OUTPUT_ISO="$(realpath -m -- "$OUTPUT_ISO")"
+WORK_DIR="$(realpath -m -- "$WORK_DIR")"
+LOG_FILE="$(realpath -m -- "$LOG_FILE")"
+mkdir -p -- "$(dirname -- "$LOG_FILE")"
+: >"$LOG_FILE"
+
+ISO_TREE="$WORK_DIR/iso"
+ROOTFS="$WORK_DIR/rootfs"
+SQUASHFS="$ISO_TREE/casper/filesystem.squashfs"
+
+# ---------------------------------------------------------------- preflight --
+log "LumOS v1 build starting"
+log "repo=$REPO_ROOT base=$BASE_ISO output=$OUTPUT_ISO work=$WORK_DIR"
+
+[ "$(id -u)" -eq 0 ] || die "must run as root (mount, chroot, unsquashfs ownership)"
+[ -f "$BASE_ISO" ] || die "base ISO not found: $BASE_ISO"
+[ "$BASE_ISO" != "$OUTPUT_ISO" ] || die "--base and --output must differ"
+[ -f "$REPO_ROOT/LumOS-AI-Agent-Prompt.md" ] || log "WARNING: build prompt not found in repo root; continuing"
+
+for tool in xorriso unsquashfs mksquashfs sha256sum rsync curl chroot mountpoint; do
+  command -v "$tool" >/dev/null 2>&1 || die "missing build tool: $tool (see Section 12, step 3)"
+done
+
+base_size="$(stat -c %s -- "$BASE_ISO")"
+[ "$base_size" -eq "$BASE_SIZE" ] || die "base ISO is $base_size bytes, expected $BASE_SIZE - short or wrong file, refusing to build"
+log "verifying base ISO sha256 (this reads 4.3 GB)"
+echo "$BASE_SHA256  $BASE_ISO" | sha256sum -c - >>"$LOG_FILE" 2>&1 \
+  || die "base ISO sha256 mismatch; a 403/error page must never pass verification"
+log "base ISO verified: $BASE_SHA256"
+
+mkdir -p -- "$WORK_DIR"
+free_gb="$(df --output=avail -BG "$WORK_DIR" | tail -1 | tr -dc '0-9')"
+log "free space in $WORK_DIR: ${free_gb} GB"
+[ "$free_gb" -ge "$MIN_FREE_GB" ] || die "need at least ${MIN_FREE_GB} GB free, have ${free_gb} GB"
+
+# ------------------------------------------------------------- unpack things --
+rm -rf -- "$ISO_TREE" "$ROOTFS"
+mkdir -p -- "$ISO_TREE"
+
+log "unpacking ISO to $ISO_TREE"
+run xorriso -osirrox on -no_rc -indev "$BASE_ISO" -extract / "$ISO_TREE"
+chmod -R u+w -- "$ISO_TREE"
+[ -f "$SQUASHFS" ] || die "no casper/filesystem.squashfs in the base ISO"
+
+grep -qi xubuntu "$ISO_TREE/.disk/info" 2>/dev/null \
+  && log "base ISO identifies as: $(cat "$ISO_TREE/.disk/info")" \
+  || log "WARNING: base ISO does not identify as Xubuntu in .disk/info"
+
+log "unpacking squashfs to $ROOTFS"
+run unsquashfs -no-progress -d "$ROOTFS" "$SQUASHFS"
+
+# The old squashfs and any detached signature are replaced by the repack.
+rm -f -- "$SQUASHFS" "$SQUASHFS".gpg
+
+# ---------------------------------------------------------- chroot plumbing --
+mkdir -p -- "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" "$ROOTFS/dev/pts"
+mount --bind /proc "$ROOTFS/proc";        MOUNTS+=("$ROOTFS/proc")
+mount --bind /sys "$ROOTFS/sys";          MOUNTS+=("$ROOTFS/sys")
+mount --bind /dev "$ROOTFS/dev";          MOUNTS+=("$ROOTFS/dev")
+mount --bind /dev/pts "$ROOTFS/dev/pts";  MOUNTS+=("$ROOTFS/dev/pts")
+cp -L /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
+
+# Never let a postinst start a service inside the chroot.
+printf '#!/bin/sh\nexit 101\n' >"$ROOTFS/usr/sbin/policy-rc.d"
+chmod 0755 "$ROOTFS/usr/sbin/policy-rc.d"
+
+chroot_run() {
+  run chroot "$ROOTFS" env \
+    HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 TMPDIR=/tmp \
+    DEBIAN_FRONTEND=noninteractive \
+    "$@"
+}
+
+# --------------------------------------------------------- package install --
+log "installing LumOS package set (never ubuntu-desktop, never gnome-shell)"
+chroot_run apt-get update
+chroot_run apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+  install --no-install-recommends "${PACKAGES[@]}"
+
+for forbidden in ubuntu-desktop ubuntu-desktop-minimal gnome-shell; do
+  if chroot "$ROOTFS" dpkg-query -W -f='${Status}' "$forbidden" 2>/dev/null | grep -q 'install ok installed'; then
+    die "refusing to ship a second desktop: $forbidden is installed"
+  fi
+done
+log "desktop check passed: still Xfce only"
+
+# ------------------------------------------------------------- LumOS layer --
+mkdir -p -- "$ROOTFS/opt/lumos"
+if [ -d "$REPO_ROOT/lumos" ]; then
+  log "copying LumOS layer from $REPO_ROOT/lumos into /opt/lumos"
+  run rsync -a --info=stats2 "$REPO_ROOT/lumos/" "$ROOTFS/opt/lumos/"
+else
+  log "WARNING: no lumos/ layer in the repo yet - creating empty /opt/lumos placeholders"
+  mkdir -p -- "$ROOTFS/opt/lumos/skills" "$ROOTFS/opt/lumos/wizard" \
+            "$ROOTFS/opt/lumos/wallpapers" "$ROOTFS/opt/lumos/configs"
+fi
+
+if [ -d "$ROOTFS/opt/lumos/wallpapers" ] && [ -n "$(ls -A "$ROOTFS/opt/lumos/wallpapers" 2>/dev/null)" ]; then
+  mkdir -p -- "$ROOTFS/usr/share/backgrounds/lumos"
+  run rsync -a "$ROOTFS/opt/lumos/wallpapers/" "$ROOTFS/usr/share/backgrounds/lumos/"
+fi
+
+# Wizard autostart. The layer owns the unit; the build only installs and enables
+# it, so the QEMU test can assert it is enabled (Section 12, step 7).
+WIZARD_UNIT_SRC="$ROOTFS/opt/lumos/configs/systemd/lumos-setup-wizard.service"
+if [ -f "$WIZARD_UNIT_SRC" ]; then
+  install -m 0644 "$WIZARD_UNIT_SRC" "$ROOTFS/etc/systemd/system/lumos-setup-wizard.service"
+  chroot "$ROOTFS" systemctl --root=/ enable lumos-setup-wizard.service >>"$LOG_FILE" 2>&1 \
+    || die "could not enable lumos-setup-wizard.service"
+  log "WIZARD_AUTOSTART=enabled"
+else
+  log "WIZARD_AUTOSTART=absent (lumos/configs/systemd/lumos-setup-wizard.service not in repo yet)"
+fi
+
+printf '%s\n' "$DISK_INFO_NAME" >"$ROOTFS/etc/lumos-release"
+
+# ------------------------------------------------------------------ Hermes --
+if [ "$SKIP_HERMES" -eq 1 ]; then
+  log "WARNING: --skip-hermes given; the ISO will not ship Hermes (debug build only)"
+else
+  log "installing Hermes skeleton into $HERMES_SKEL via the official installer (Section 3)"
+  if ! run chroot "$ROOTFS" env HOME=/root LANG=C.UTF-8 \
+        HERMES_HOME="$HERMES_SKEL" INSTALL_DIR="$HERMES_SKEL" \
+        bash -lc 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash'; then
+    die "Hermes installer failed; a release ISO must ship Hermes (Section 3)"
+  fi
+  [ -d "$ROOTFS$HERMES_SKEL" ] || die "Hermes installer did not create $HERMES_SKEL"
+
+  log "verifying the Hermes skeleton (hermes --help)"
+  run chroot "$ROOTFS" env HOME=/root HERMES_HOME="$HERMES_SKEL" bash -lc 'hermes --help'
+  if ! run chroot "$ROOTFS" env HOME=/root HERMES_HOME="$HERMES_SKEL" bash -lc 'hermes doctor'; then
+    log "WARNING: hermes doctor reported issues on the fresh skeleton (see log)"
+  fi
+  log "HERMES_SKEL=ok"
+fi
+
+# ---------------------------------------------------------- Ollama + model --
+if [ "$SKIP_OLLAMA" -eq 1 ]; then
+  log "WARNING: --skip-ollama given; the ISO will not ship a local model (debug build only)"
+else
+  log "installing Ollama (CPU path, Section 4)"
+  run chroot "$ROOTFS" bash -lc 'curl -fsSL https://ollama.com/install.sh | sh'
+
+  mkdir -p -- "$ROOTFS/etc/systemd/system/ollama.service.d"
+  cat >"$ROOTFS/etc/systemd/system/ollama.service.d/lumos.conf" <<'EOF'
+# LumOS: CPU-only budget hardware. Short keep-alive so the 0.8B weights are not
+# held in RAM while idle (Section 1 and Section 4).
+[Service]
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+Environment="OLLAMA_KEEP_ALIVE=30s"
+Environment="OLLAMA_MAX_LOADED_MODELS=1"
+Environment="OLLAMA_NUM_PARALLEL=1"
+EOF
+
+  log "pulling $OLLAMA_MODEL into $OLLAMA_MODELS_DIR"
+  chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" \
+    ollama serve >>"$LOG_FILE" 2>&1 &
+  ollama_pid=$!
+
+  ready=0
+  for _ in $(seq 1 60); do
+    if curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  [ "$ready" -eq 1 ] || { kill "$ollama_pid" 2>/dev/null || true; die "Ollama server did not answer on 127.0.0.1:11434"; }
+
+  if ! run chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL"; then
+    log "WARNING: $OLLAMA_MODEL failed to pull, trying $OLLAMA_MODEL_FALLBACK"
+    run chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL_FALLBACK" \
+      || { kill "$ollama_pid" 2>/dev/null || true; die "could not bake a Qwen 3.5 0.8B Q4_K_M model (Section 4)"; }
+  fi
+
+  run chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama list
+  kill "$ollama_pid" 2>/dev/null || true
+  wait "$ollama_pid" 2>/dev/null || true
+  unset ollama_pid
+
+  [ -d "$ROOTFS$OLLAMA_MODELS_DIR" ] || die "Ollama model directory is missing after pull"
+  log "OLLAMA_MODEL=ok"
+fi
+
+# ------------------------------------------------------------------- cleanup --
+log "cleaning apt caches, logs and installer leftovers"
+chroot_run apt-get clean
+rm -rf -- "$ROOTFS/var/lib/apt/lists"/* \
+          "$ROOTFS/var/cache/apt/archives"/*.deb \
+          "$ROOTFS/var/cache/apt/archives/partial"/* \
+          "$ROOTFS/tmp"/* "$ROOTFS/root/.cache" "$ROOTFS/root/.npm" \
+          "$ROOTFS/var/log/installer" 2>/dev/null || true
+mkdir -p -- "$ROOTFS/var/lib/apt/lists/partial" "$ROOTFS/var/cache/apt/archives/partial"
+
+rm -f -- "$ROOTFS/usr/sbin/policy-rc.d"
+# Restore the live system's resolv.conf symlink; cp above wrote a plain file.
+rm -f -- "$ROOTFS/etc/resolv.conf"
+ln -sf ../run/systemd/resolve/stub-resolv.conf "$ROOTFS/etc/resolv.conf"
+
+# Break the loop devices' view before squashing; du -x must not walk bind mounts.
+unmount_all
+
+# ------------------------------------------------- optional serial console --
+if [ "$SERIAL_CONSOLE" -eq 1 ]; then
+  log "adding console=ttyS0,115200n8 to ISO boot entries (CI serial assertions)"
+  for cfg in boot/grub/grub.cfg boot/grub/loopback.cfg isolinux/txt.cfg isolinux/isolinux.cfg; do
+    [ -f "$ISO_TREE/$cfg" ] || continue
+    grep -q 'ttyS0' "$ISO_TREE/$cfg" && continue
+    sed -i -E '/^[[:space:]]*(linux|linuxefi|append)[[:space:]]/ s/$/ console=ttyS0,115200n8/' "$ISO_TREE/$cfg"
+    log "serial console added to $cfg"
+  done
+fi
+
+# ------------------------------------------------------------- repack image --
+log "writing casper/filesystem.size"
+du -sx --block-size=1 "$ROOTFS" | cut -f1 >"$ISO_TREE/casper/filesystem.size"
+
+log "repacking squashfs with xz"
+run mksquashfs "$ROOTFS" "$SQUASHFS" -noappend -comp xz -b 1M -processors "$(nproc)"
+
+log "regenerating md5sum.txt"
+if ( cd "$ISO_TREE" && find . -type f ! -name md5sum.txt -print0 | sort -z | xargs -0 -r md5sum ) >"$ISO_TREE/md5sum.txt" 2>>"$LOG_FILE"; then
+  log "md5sum.txt regenerated"
+else
+  rm -f -- "$ISO_TREE/md5sum.txt"
+  log "WARNING: md5sum.txt regeneration failed; removed it instead of shipping stale hashes"
+fi
+
+# -------------------------------------------------------------- build ISO ----
+ISO_TREE_KB="$(du -sx --block-size=1K "$ISO_TREE" | cut -f1)"
+log "ISO tree size: ${ISO_TREE_KB} KiB"
+
+BOOT_ARGS=()
+ISOHDPFX=""
+for candidate in /usr/lib/ISOLINUX/isohdpfx.bin /usr/lib/syslinux/mbr/isohdpfx.bin; do
+  [ -f "$candidate" ] && { ISOHDPFX="$candidate"; break; }
+done
+
+if [ -f "$ISO_TREE/isolinux/isolinux.bin" ]; then
+  BOOT_ARGS+=(-c isolinux/boot.cat -b isolinux/isolinux.bin
+              -no-emul-boot -boot-load-size 4 -boot-info-table)
+  if [ -n "$ISOHDPFX" ]; then
+    BOOT_ARGS+=(-isohybrid-mbr "$ISOHDPFX")
+  else
+    log "WARNING: isohdpfx.bin not found; ISO will not get a hybrid BIOS MBR (install the isolinux package)"
+  fi
+fi
+
+if [ -f "$ISO_TREE/boot/grub/efi.img" ]; then
+  BOOT_ARGS+=(-eltorito-alt-boot -e boot/grub/efi.img -no-emul-boot -isohybrid-gpt-basdat)
+else
+  log "WARNING: boot/grub/efi.img not found; ISO will not boot on UEFI"
+fi
+
+[ "${#BOOT_ARGS[@]}" -gt 0 ] || die "base ISO has no recognised boot images (isolinux/isolinux.bin, boot/grub/efi.img)"
+
+log "rebuilding ISO with xorriso, volume ID $VOLID"
+mkdir -p -- "$(dirname -- "$OUTPUT_ISO")"
+rm -f -- "$OUTPUT_ISO"
+run xorriso -as mkisofs -r -J -joliet-long -iso-level 3 -V "$VOLID" \
+  "${BOOT_ARGS[@]}" -o "$OUTPUT_ISO" "$ISO_TREE"
+
+[ -s "$OUTPUT_ISO" ] || die "xorriso produced no output ISO"
+iso_size="$(stat -c %s -- "$OUTPUT_ISO")"
+[ "$iso_size" -gt 536870912 ] || die "output ISO is only $iso_size bytes; that is not a full image"
+
+# --------------------------------------------------------------- finish up ---
+log "sha256 of $OUTPUT_ISO"
+sha256sum -- "$OUTPUT_ISO" >"$OUTPUT_ISO.sha256"
+cat "$OUTPUT_ISO.sha256" >>"$LOG_FILE"
+
+log "removing extracted rootfs to free disk space"
+rm -rf -- "$ROOTFS"
+
+{
+  echo "LumOS v1 build summary"
+  echo "base ISO:  $(basename -- "$BASE_ISO") ($BASE_SHA256)"
+  echo "output ISO: $(basename -- "$OUTPUT_ISO") ($iso_size bytes)"
+  echo "volume ID: $VOLID"
+  echo "hermes skeleton: $([ "$SKIP_HERMES" -eq 1 ] && echo 'SKIPPED (debug)' || echo "$HERMES_SKEL")"
+  echo "local model: $([ "$SKIP_OLLAMA" -eq 1 ] && echo 'SKIPPED (debug)' || echo "$OLLAMA_MODEL")"
+  echo "serial console: $SERIAL_CONSOLE"
+  echo "sha256: $(cut -d' ' -f1 "$OUTPUT_ISO.sha256")"
+} >>"$LOG_FILE"
+
+log "build finished: $OUTPUT_ISO ($iso_size bytes)"
+log "log: $LOG_FILE"

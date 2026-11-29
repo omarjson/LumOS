@@ -1,0 +1,313 @@
+name: Build LumOS v1 ISO
+
+# Section 12: push to main, manual dispatch, release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write   # tag builds publish a release with the split parts
+  actions: read
+
+concurrency:
+  group: build-lumos-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Pinned base image (Section 2). Bump URL, filename, size and SHA256 together
+  # when Canonical retires 24.04.3 - older point releases return 403.
+  BASE_ISO_URL: https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/xubuntu-24.04.3-desktop-amd64.iso
+  BASE_ISO_NAME: xubuntu-24.04.3-desktop-amd64.iso
+  BASE_ISO_SHA256: b61e083d8a5ab003bad6ef7ea31ec21d7bfdf19b99d75987ab3fa3bbe85ec1bf
+  BASE_ISO_SIZE: '4312426496'
+  ISO_NAME: LumOS-v1-FULL.iso
+  RELEASE_ASSET_LIMIT: '2000000000'
+
+jobs:
+  build:
+    name: Build, smoke-test and package LumOS v1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      # --- Section 12, step 2 ------------------------------------------------
+      - name: Free disk space and require 20 GB headroom
+        run: |
+          set -euo pipefail
+          echo "Disk before cleanup:"
+          df -h /
+          # Only well-known hosted-runner payloads; nothing the build needs.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo apt-get clean || true
+          sudo docker image prune --all --force || true
+          echo "Disk after cleanup:"
+          df -h /
+          avail=$(df --output=avail -B1 / | tail -1 | tr -d ' ')
+          echo "Free bytes on /: $avail"
+          if [ "$avail" -lt $((20 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::Less than 20 GB free on /; refusing to start a build that needs ~15 GB peak."
+            exit 1
+          fi
+
+      # --- Section 12, step 3 ------------------------------------------------
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xorriso \
+            isolinux \
+            syslinux-common \
+            syslinux-utils \
+            squashfs-tools \
+            genisoimage \
+            mtools \
+            dosfstools \
+            rsync \
+            wget \
+            curl \
+            git \
+            qemu-system-x86 \
+            qemu-utils \
+            ovmf
+          # Deliberately NOT installed: cubic. There is no `cubic` package in the
+          # Ubuntu archive and it is GUI-only, so it cannot run headless.
+
+      # --- Section 12, step 4 ------------------------------------------------
+      - name: Restore cached base ISO
+        id: cache-base-iso
+        uses: actions/cache@v4
+        with:
+          path: base.iso
+          key: base-iso-${{ env.BASE_ISO_SHA256 }}
+
+      - name: Download and verify base ISO
+        run: |
+          set -euo pipefail
+          if [ ! -f base.iso ]; then
+            echo "Downloading $BASE_ISO_URL"
+            # -f makes any non-2xx (including a 403 for a retired point release)
+            # a failure; --retry retries transient transport errors only.
+            curl -fL --retry 3 --retry-delay 5 --retry-connrefused \
+                 --connect-timeout 30 -o base.iso "$BASE_ISO_URL"
+          else
+            echo "Reusing cached base.iso"
+          fi
+
+          size=$(stat -c %s base.iso)
+          echo "Downloaded $size bytes, expected $BASE_ISO_SIZE"
+          if [ "$size" -ne "$BASE_ISO_SIZE" ]; then
+            echo "::error::base.iso is $size bytes, expected $BASE_ISO_SIZE. A 403 page or a short transfer must never pass verification."
+            rm -f base.iso
+            exit 1
+          fi
+
+          echo "$BASE_ISO_SHA256  base.iso" | sha256sum -c - \
+            || { echo "::error::base.iso SHA256 does not match the pinned value."; rm -f base.iso; exit 1; }
+
+          # Cross-check the pinned hash against Canonical's published SHA256SUMS.
+          sums_url="${BASE_ISO_URL%/*}/SHA256SUMS"
+          curl -fsSL --retry 3 -o SHA256SUMS.published "$sums_url"
+          if ! grep -E "[ *]${BASE_ISO_NAME}\$" SHA256SUMS.published | grep -qi "$BASE_ISO_SHA256"; then
+            echo "::error::Pinned hash $BASE_ISO_SHA256 is not listed for $BASE_ISO_NAME in $sums_url"
+            exit 1
+          fi
+          echo "Base ISO verified against pinned hash and published SHA256SUMS."
+
+      # --- Section 12, step 5 ------------------------------------------------
+      - name: Build LumOS ISO
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=LUMOS_MODEL bash scripts/build-lumos.sh \
+            --base base.iso \
+            --output "$ISO_NAME" \
+            --serial-console
+          ls -l "$ISO_NAME" BUILD-LOG.txt
+
+      - name: Report wizard autostart state from build log
+        if: always()
+        run: |
+          set -euo pipefail
+          if grep -q 'WIZARD_AUTOSTART=enabled' BUILD-LOG.txt 2>/dev/null; then
+            echo "Wizard autostart unit is enabled in the image."
+          else
+            echo "::warning::WIZARD_AUTOSTART=absent: the lumos/ layer (Setup Wizard unit) is not in this repo yet, so wizard boot behaviour cannot be asserted."
+          fi
+
+      # --- Section 12, step 7 ------------------------------------------------
+      - name: QEMU smoke test (3 GB RAM, KVM where available)
+        run: |
+          set -euo pipefail
+          SERIAL_LOG=qemu-serial.log
+          : > "$SERIAL_LOG"
+
+          # Hosted ubuntu-24.04 runners expose /dev/kvm but it is undocumented and
+          # needs this udev rule plus a trigger before the device is usable.
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+              | sudo tee /etc/udev/rules.d/99-kvm-lumos.rules >/dev/null
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm || true
+          fi
+
+          ACCEL=(-accel kvm -cpu host)
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::warning::/dev/kvm is not usable; falling back to TCG (slow, timing assertions softened)."
+            ACCEL=(-accel tcg -cpu max)
+            echo "KVM_UNAVAILABLE" > .kvm-state
+          else
+            echo "KVM_AVAILABLE" > .kvm-state
+          fi
+
+          # Boot the live session. 3 GB is the dv6 target; 600 s covers a slow
+          # TCG boot of a live desktop. Serial console is enabled at build time.
+          sudo timeout --signal=TERM --kill-after=30s 600 \
+            qemu-system-x86_64 \
+              -m 3072 -smp 2 "${ACCEL[@]}" \
+              -drive file="$ISO_NAME",media=cdrom,readonly=on -boot d \
+              -display none -vga std \
+              -serial "file:$SERIAL_LOG" \
+              -no-reboot || echo "QEMU exited (timeout or guest halt); assertions follow"
+
+          echo "--- last 120 serial lines ---"
+          tail -120 "$SERIAL_LOG" || true
+
+          if grep -qE 'Reached target (Graphical Interface|graphical\.target)' "$SERIAL_LOG"; then
+            echo "PASS: guest reached graphical.target"
+          else
+            echo "::error::guest never reached graphical.target; see the qemu-test-log artifact."
+            exit 1
+          fi
+
+          # Xubuntu's live session opens an autologin lightdm session.
+          if grep -qEi 'lightdm-autologin|autologin.*session opened|Session opened for user' "$SERIAL_LOG"; then
+            echo "PASS: autologin session started"
+          elif grep -q 'KVM_AVAILABLE' .kvm-state; then
+            echo "::error::graphical.target reached but no autologin session appeared."
+            exit 1
+          else
+            echo "::warning::no autologin line found under TCG within the timeout; not failing the build."
+          fi
+
+          # The wizard check is asserted on the enabled unit, not on a screenshot:
+          # a serial log cannot show that a GTK window appeared.
+          if grep -q 'WIZARD_AUTOSTART=enabled' BUILD-LOG.txt; then
+            echo "PASS: setup wizard autostart unit enabled in the image"
+          else
+            echo "::warning::setup wizard not in the image yet; skipping the autostart assertion."
+          fi
+
+      # --- Section 12, step 8 ------------------------------------------------
+      - name: Split ISO and write checksums, JOIN.txt
+        if: success()
+        run: |
+          set -euo pipefail
+          sha256sum "$ISO_NAME" > SHA256SUMS
+
+          rm -f "$ISO_NAME".part-*
+          # Section 12, step 8: 1900M parts, numeric suffixes from 01.
+          split -b 1900M -d --numeric-suffixes=1 -a 2 "$ISO_NAME" "$ISO_NAME.part-"
+          ls -l "$ISO_NAME".part-*
+
+          iso_size=$(stat -c %s "$ISO_NAME")
+          for part in "$ISO_NAME".part-*; do
+            part_size=$(stat -c %s "$part")
+            if [ "$part_size" -ge "$RELEASE_ASSET_LIMIT" ]; then
+              echo "::error::$part is $part_size bytes; GitHub rejects release assets of 2 GiB or more."
+              exit 1
+            fi
+            sha256sum "$part"
+          done > parts.sha256
+          cat parts.sha256
+
+          {
+            echo "LumOS v1.0 - rejoin the split ISO before flashing"
+            echo
+            echo "The image ships split because GitHub rejects any single release"
+            echo "asset of 2 GiB or more. Every part is under 2 GB."
+            echo
+            echo "Rejoin (Linux, macOS, WSL):"
+            echo "  cat $ISO_NAME.part-* > $ISO_NAME"
+            echo
+            echo "Rejoin (Windows 7-Zip): select every .part-01 .part-02 ... file,"
+            echo "  Extract to the same folder, then rename the result to $ISO_NAME"
+            echo
+            echo "Verify:"
+            echo "  sha256sum -c SHA256SUMS        # Linux"
+            echo "  shasum -a 256 -c SHA256SUMS    # macOS"
+            echo
+            echo "Whole image:"
+            echo "  file:      $ISO_NAME"
+            echo "  bytes:     $iso_size"
+            echo "  sha256:    $(cut -d' ' -f1 SHA256SUMS)"
+            echo
+            echo "Per-part SHA256:"
+            cat parts.sha256
+            echo
+            echo "Flash the rejoined ISO to USB with Balena Etcher, Rufus (DD mode) or:"
+            echo "  sudo dd if=$ISO_NAME of=/dev/sdX bs=4M status=progress oflag=sync"
+          } > JOIN.txt
+          cat JOIN.txt
+
+      - name: Upload ISO parts and build metadata
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumos-v1-iso-parts
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            ${{ env.ISO_NAME }}.part-*
+            SHA256SUMS
+            JOIN.txt
+            BUILD-LOG.txt
+
+      - name: Upload build log when the build failed
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-failed-run
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            BUILD-LOG.txt
+            SHA256SUMS.published
+
+      - name: Upload QEMU serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-test-log
+          if-no-files-found: warn
+          retention-days: 14
+          path: qemu-serial.log
+
+      # --- Section 12, step 9 ------------------------------------------------
+      - name: Publish release assets on v1.0 tag
+        if: success() && (github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v1.0'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.release.tag_name || github.ref_name }}"
+          echo "Publishing release $tag"
+
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "LumOS v1.0" --notes-file JOIN.txt
+          fi
+
+          # Never attach the whole ISO: it is over the 2 GiB per-file limit.
+          gh release upload "$tag" \
+            "$ISO_NAME".part-* \
+            SHA256SUMS \
+            JOIN.txt \
+            --clobber
+
+          gh release view "$tag" --json assets --jq '.assets[] | "\(.name) \(.size) bytes"'
