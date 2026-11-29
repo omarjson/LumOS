@@ -154,7 +154,12 @@ mkdir -p -- "$(dirname -- "$LOG_FILE")"
 
 ISO_TREE="$WORK_DIR/iso"
 ROOTFS="$WORK_DIR/rootfs"
-SQUASHFS="$ISO_TREE/casper/filesystem.squashfs"
+# Chosen after the ISO is unpacked: Ubuntu 24.04+ ships layered casper images
+# (minimal.squashfs, minimal.standard.squashfs, minimal.standard.live.squashfs)
+# and only the install base layer is rewritten. 22.04 and earlier ship a single
+# casper/filesystem.squashfs, which stays supported.
+SQUASHFS=""
+SQUASHFS_SIZE=""
 
 # ---------------------------------------------------------------- preflight --
 log "LumOS v1 build starting"
@@ -188,7 +193,23 @@ mkdir -p -- "$ISO_TREE"
 log "unpacking ISO to $ISO_TREE"
 run xorriso -osirrox on -no_rc -indev "$BASE_ISO" -extract / "$ISO_TREE"
 chmod -R u+w -- "$ISO_TREE"
-[ -f "$SQUASHFS" ] || die "no casper/filesystem.squashfs in the base ISO"
+
+if [ -f "$ISO_TREE/casper/minimal.squashfs" ]; then
+  # 24.04 layered layout: minimal.squashfs is the base the installer unpacks and
+  # the *.live.squashfs layer is the overlay the live session runs on top of it.
+  SQUASHFS="$ISO_TREE/casper/minimal.squashfs"
+  SQUASHFS_SIZE="$ISO_TREE/casper/minimal.size"
+  log "24.04 layered casper layout; remastering casper/minimal.squashfs (install base)"
+  ls -1 "$ISO_TREE/casper" | grep -q '\.live\.squashfs$' \
+    || log "WARNING: no casper *.live.squashfs layer; live session and installed system may differ"
+elif [ -f "$ISO_TREE/casper/filesystem.squashfs" ]; then
+  SQUASHFS="$ISO_TREE/casper/filesystem.squashfs"
+  SQUASHFS_SIZE="$ISO_TREE/casper/filesystem.size"
+  log "single-squashfs casper layout; remastering casper/filesystem.squashfs"
+else
+  die "no casper squashfs in the base ISO (looked for casper/minimal.squashfs and casper/filesystem.squashfs)"
+fi
+log "squashfs layer $(basename -- "$SQUASHFS"): $(stat -c %s -- "$SQUASHFS") bytes"
 
 grep -qi xubuntu "$ISO_TREE/.disk/info" 2>/dev/null \
   && log "base ISO identifies as: $(cat "$ISO_TREE/.disk/info")" \
@@ -360,8 +381,15 @@ if [ "$SERIAL_CONSOLE" -eq 1 ]; then
 fi
 
 # ------------------------------------------------------------- repack image --
-log "writing casper/filesystem.size"
-du -sx --block-size=1 "$ROOTFS" | cut -f1 >"$ISO_TREE/casper/filesystem.size"
+log "writing ${SQUASHFS_SIZE#"$ISO_TREE"/}"
+du -sx --block-size=1 "$ROOTFS" | cut -f1 >"$SQUASHFS_SIZE"
+
+# Keep the base layer's package manifest in step with the packages we added.
+if [ "$SQUASHFS" = "$ISO_TREE/casper/minimal.squashfs" ]; then
+  chroot "$ROOTFS" dpkg-query -W -f='${Package} ${Version}\n' \
+    >"$ISO_TREE/casper/minimal.manifest" 2>>"$LOG_FILE" \
+    || log "WARNING: could not regenerate casper/minimal.manifest"
+fi
 
 log "repacking squashfs with xz"
 run mksquashfs "$ROOTFS" "$SQUASHFS" -noappend -comp xz -b 1M -processors "$(nproc)"

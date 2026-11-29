@@ -58,11 +58,14 @@ The nine steps below are Section 12, in order.
    `hermes --help`/`hermes doctor`, install Ollama, pull
    `hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` into
    `/usr/share/ollama/.ollama/models`, set a 30 s keep-alive, clean apt, repack
-   with `mksquashfs -comp xz`, rewrite `casper/filesystem.size` and
-   `md5sum.txt`, and rebuild with `xorriso -as mkisofs` (BIOS via
+   with `mksquashfs -comp xz`, rewrite `md5sum.txt`, and rebuild with
+   `xorriso -as mkisofs` (BIOS via
    `isolinux.bin` + `isohdpfx.bin`, UEFI via `boot/grub/efi.img`,
    `-isohybrid-gpt-basdat`, volume ID `LumOS-v1-FULL`). Every command goes to
-   `BUILD-LOG.txt`.
+   `BUILD-LOG.txt`. The 24.04 base ships three layered casper images; only
+   `casper/minimal.squashfs` (the install base the live session stacks on top
+   of) is remastered, together with its `minimal.size` and `minimal.manifest`.
+   A single-layer `casper/filesystem.squashfs` ISO is still handled.
 7. **QEMU smoke test** - 3 GB RAM, 2 vCPU, `-accel kvm -cpu host` when
    `/dev/kvm` is usable (udev rule added first), otherwise `-accel tcg`, boot
    from the ISO, 600 s cap, serial log captured. Fails when the guest never
