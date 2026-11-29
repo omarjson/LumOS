@@ -62,11 +62,13 @@ The nine steps below are Section 12, in order.
    `/usr/share/ollama/.ollama/models`, set a 30 s keep-alive, clean apt, repack
    with `mksquashfs -comp xz`, rewrite `md5sum.txt`, and rebuild with a
    `-isohybrid` volume ID `LumOS-v1-FULL`. Older bases (isolinux or
-   `boot/grub/efi.img` in the tree) are rebuilt with `xorriso -as mkisofs`;
-   Xubuntu 24.04.3 keeps its boot images outside the ISO filesystem, so for
-   those the build grafts the tree onto the base with
-   `xorriso -indev ... -map ... -boot_image any replay`, which keeps the BIOS
-   and UEFI handoff byte-identical. Every command goes to `BUILD-LOG.txt`. The
+   `boot/grub/efi.img` in the tree) are rebuilt with    `xorriso -as mkisofs`;
+   Xubuntu 24.04.3 keeps its boot images outside the ISO filesystem (a hidden
+   El Torito EFI partition), so for those the build asks xorriso for
+   `-report_el_torito as_mkisofs` and feeds those options back to
+   `-as mkisofs`, which copies the MBR and EFI partition straight from the base
+   ISO and keeps the BIOS/UEFI handoff identical. Every command goes to
+   `BUILD-LOG.txt`. The
    24.04 base ships three layered casper images; only `casper/minimal.squashfs`
    (the install base the live session stacks on top of) is remastered, together
    with its `minimal.size` and `minimal.manifest`. A single-layer

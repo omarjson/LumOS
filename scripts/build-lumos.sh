@@ -219,10 +219,7 @@ grep -qi xubuntu "$ISO_TREE/.disk/info" 2>/dev/null \
 log "unpacking squashfs to $ROOTFS"
 run unsquashfs -no-progress -d "$ROOTFS" "$SQUASHFS"
 
-# The old squashfs and any detached signature are replaced by the repack. Note
-# whether a signature existed so the replay build can drop it from the base ISO.
-SQUASHFS_HAD_GPG=0
-[ -f "$SQUASHFS.gpg" ] && SQUASHFS_HAD_GPG=1
+# The old squashfs and any detached signature are replaced by the repack.
 rm -f -- "$SQUASHFS" "$SQUASHFS".gpg
 
 # ---------------------------------------------------------- chroot plumbing --
@@ -463,24 +460,24 @@ if [ "${#BOOT_ARGS[@]}" -gt 0 ]; then
   run xorriso -as mkisofs -r -J -joliet-long -iso-level 3 -V "$VOLID" \
     "${BOOT_ARGS[@]}" -o "$OUTPUT_ISO" "$ISO_TREE"
 else
-  # 24.04 ships no boot images as ISO files (the EFI image is a hidden El Torito
-  # partition), so a from-scratch mkisofs run cannot reproduce its boot setup.
-  # Replay the base ISO's own boot equipment instead and graft our tree on top.
-  log "replaying the base ISO's boot equipment, volume ID $VOLID"
-  # -rm takes a path list, so it needs the terminating "--" or it swallows the
-  # xorriso commands that follow. stdin is redirected because xorriso otherwise
-  # stays in dialog mode when the caller's stdin never reaches EOF.
-  REPLAY_ARGS=()
-  if [ "$SQUASHFS_HAD_GPG" -eq 1 ]; then
-    REPLAY_ARGS+=(-rm "/casper/$(basename -- "$SQUASHFS").gpg" --)
-  fi
-  run xorriso -volid "$VOLID" \
-    -indev "$BASE_ISO" -outdev "$OUTPUT_ISO" \
-    -map "$ISO_TREE" / \
-    "${REPLAY_ARGS[@]}" \
-    -boot_image any replay \
-    -compliance no_emul_toc -padding included \
-    </dev/null
+  # 24.04 keeps its EFI boot image outside the ISO filesystem (a hidden El Torito
+  # partition), so there is no boot image file to point mkisofs at, and
+  # -boot_image replay cannot re-place that appended partition either. Ask
+  # xorriso for the exact mkisofs options that reproduce the base ISO's boot
+  # equipment, then build our tree with them: the MBR and EFI partition are read
+  # straight out of the base ISO, so the handoff is identical to the original.
+  log "deriving mkisofs boot options from the base ISO"
+  while IFS= read -r optline; do
+    case "$optline" in
+      -V\ *|--modification-date=*) continue ;;
+      -*) eval "OPT_SPLIT=($optline)"; BOOT_ARGS+=("${OPT_SPLIT[@]}") ;;
+    esac
+  done < <(xorriso -indev "$BASE_ISO" -report_el_torito as_mkisofs 2>/dev/null)
+  [ "${#BOOT_ARGS[@]}" -gt 0 ] \
+    || die "xorriso -report_el_torito gave no boot options for $BASE_ISO"
+  log "rebuilding ISO with the base ISO's boot equipment, volume ID $VOLID"
+  run xorriso -as mkisofs -r -J -joliet-long -iso-level 3 "${BOOT_ARGS[@]}" \
+    -V "$VOLID" -o "$OUTPUT_ISO" "$ISO_TREE" </dev/null
 fi
 
 [ -s "$OUTPUT_ISO" ] || die "xorriso produced no output ISO"
