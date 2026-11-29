@@ -467,16 +467,20 @@ else
   # partition), so a from-scratch mkisofs run cannot reproduce its boot setup.
   # Replay the base ISO's own boot equipment instead and graft our tree on top.
   log "replaying the base ISO's boot equipment, volume ID $VOLID"
+  # -rm takes a path list, so it needs the terminating "--" or it swallows the
+  # xorriso commands that follow. stdin is redirected because xorriso otherwise
+  # stays in dialog mode when the caller's stdin never reaches EOF.
   REPLAY_ARGS=()
   if [ "$SQUASHFS_HAD_GPG" -eq 1 ]; then
-    REPLAY_ARGS+=(-rm "/casper/$(basename -- "$SQUASHFS").gpg")
+    REPLAY_ARGS+=(-rm "/casper/$(basename -- "$SQUASHFS").gpg" --)
   fi
   run xorriso -volid "$VOLID" \
     -indev "$BASE_ISO" -outdev "$OUTPUT_ISO" \
     -map "$ISO_TREE" / \
     "${REPLAY_ARGS[@]}" \
     -boot_image any replay \
-    -compliance no_emul_toc -padding included
+    -compliance no_emul_toc -padding included \
+    </dev/null
 fi
 
 [ -s "$OUTPUT_ISO" ] || die "xorriso produced no output ISO"
