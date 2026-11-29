@@ -60,20 +60,28 @@ The nine steps below are Section 12, in order.
    `hermes --help`/`hermes doctor`, install Ollama, pull
    `hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` into
    `/usr/share/ollama/.ollama/models`, set a 30 s keep-alive, clean apt, repack
-   with `mksquashfs -comp xz`, rewrite `md5sum.txt`, and rebuild with
-   `xorriso -as mkisofs` (BIOS via
-   `isolinux.bin` + `isohdpfx.bin`, UEFI via `boot/grub/efi.img`,
-   `-isohybrid-gpt-basdat`, volume ID `LumOS-v1-FULL`). Every command goes to
-   `BUILD-LOG.txt`. The 24.04 base ships three layered casper images; only
-   `casper/minimal.squashfs` (the install base the live session stacks on top
-   of) is remastered, together with its `minimal.size` and `minimal.manifest`.
-   A single-layer `casper/filesystem.squashfs` ISO is still handled.
+   with `mksquashfs -comp xz`, rewrite `md5sum.txt`, and rebuild with a
+   `-isohybrid` volume ID `LumOS-v1-FULL`. Older bases (isolinux or
+   `boot/grub/efi.img` in the tree) are rebuilt with `xorriso -as mkisofs`;
+   Xubuntu 24.04.3 keeps its boot images outside the ISO filesystem, so for
+   those the build grafts the tree onto the base with
+   `xorriso -indev ... -map ... -boot_image any replay`, which keeps the BIOS
+   and UEFI handoff byte-identical. Every command goes to `BUILD-LOG.txt`. The
+   24.04 base ships three layered casper images; only `casper/minimal.squashfs`
+   (the install base the live session stacks on top of) is remastered, together
+   with its `minimal.size` and `minimal.manifest`. A single-layer
+   `casper/filesystem.squashfs` ISO is still handled.
 7. **QEMU smoke test** - 3 GB RAM, 2 vCPU, `-accel kvm -cpu host` when
-   `/dev/kvm` is usable (udev rule added first), otherwise `-accel tcg`, boot
-   from the ISO, 600 s cap, serial log captured. Fails when the guest never
-   reaches `graphical.target`; fails on a missing autologin session when KVM was
-   used and only warns under TCG. The serial log is uploaded on success *and*
-   failure.
+   `/dev/kvm` is usable (udev rule added first), otherwise `-accel tcg`, 600 s
+   cap, serial log captured. The base ISO's GRUB menu lives inside the EFI boot
+   image, so its kernel command line cannot be amended from the ISO tree: the
+   test boots the image's own `casper/vmlinuz` + `casper/initrd` directly with
+   `console=ttyS0,115200n8` and the ISO attached as the live medium, and a
+   `xorriso -report_el_torito` check confirms the rebuild kept the base ISO's
+   boot equipment. Fails when the guest never reaches `graphical.target`; fails
+   on a missing autologin session when KVM was used and only warns under TCG.
+   The serial log is uploaded on success *and* failure. Real UEFI firmware
+   handoff is not exercised by CI.
 8. **Split** - `SHA256SUMS` for the whole ISO, `split -b 1900M -d
    --numeric-suffixes=1 -a 2`, a per-part size guard against the 2 GiB limit,
    and `JOIN.txt` with the join command, hashes and flashing note. Parts,
@@ -84,7 +92,7 @@ The nine steps below are Section 12, in order.
 
 ## Triggering a build
 
-* Push to `main` (markdown-only pushes are ignored) - artifacts, no release.
+* Push to `main` - artifacts, no release.
 * Actions -> **Build LumOS v1 ISO** -> **Run workflow** - same as a push.
 * Tag `v1.0` (or publish a GitHub Release) - builds and publishes the release
   assets.

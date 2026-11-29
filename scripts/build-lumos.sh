@@ -219,7 +219,10 @@ grep -qi xubuntu "$ISO_TREE/.disk/info" 2>/dev/null \
 log "unpacking squashfs to $ROOTFS"
 run unsquashfs -no-progress -d "$ROOTFS" "$SQUASHFS"
 
-# The old squashfs and any detached signature are replaced by the repack.
+# The old squashfs and any detached signature are replaced by the repack. Note
+# whether a signature existed so the replay build can drop it from the base ISO.
+SQUASHFS_HAD_GPG=0
+[ -f "$SQUASHFS.gpg" ] && SQUASHFS_HAD_GPG=1
 rm -f -- "$SQUASHFS" "$SQUASHFS".gpg
 
 # ---------------------------------------------------------- chroot plumbing --
@@ -388,12 +391,20 @@ unmount_all
 # ------------------------------------------------- optional serial console --
 if [ "$SERIAL_CONSOLE" -eq 1 ]; then
   log "adding console=ttyS0,115200n8 to ISO boot entries (CI serial assertions)"
+  serial_files=0
   for cfg in boot/grub/grub.cfg boot/grub/loopback.cfg isolinux/txt.cfg isolinux/isolinux.cfg; do
     [ -f "$ISO_TREE/$cfg" ] || continue
     grep -q 'ttyS0' "$ISO_TREE/$cfg" && continue
     sed -i -E '/^[[:space:]]*(linux|linuxefi|append)[[:space:]]/ s/$/ console=ttyS0,115200n8/' "$ISO_TREE/$cfg"
+    serial_files=$((serial_files + 1))
     log "serial console added to $cfg"
   done
+  # Ubuntu 24.04 keeps its GRUB menu inside the EFI boot image instead of a
+  # grub.cfg in the ISO tree, so there is nothing here to patch. The console is
+  # then passed by whatever boots the kernel (the CI smoke test boots the ISO's
+  # own kernel and initrd directly with console=ttyS0).
+  [ "$serial_files" -gt 0 ] \
+    || log "WARNING: no boot config files in the ISO tree; GRUB config is embedded in the EFI image"
 fi
 
 # ------------------------------------------------------------- repack image --
@@ -441,16 +452,32 @@ fi
 if [ -f "$ISO_TREE/boot/grub/efi.img" ]; then
   BOOT_ARGS+=(-eltorito-alt-boot -e boot/grub/efi.img -no-emul-boot -isohybrid-gpt-basdat)
 else
-  log "WARNING: boot/grub/efi.img not found; ISO will not boot on UEFI"
+  log "boot/grub/efi.img not found (24.04 keeps EFI boot equipment outside the ISO tree)"
 fi
 
-[ "${#BOOT_ARGS[@]}" -gt 0 ] || die "base ISO has no recognised boot images (isolinux/isolinux.bin, boot/grub/efi.img)"
-
-log "rebuilding ISO with xorriso, volume ID $VOLID"
 mkdir -p -- "$(dirname -- "$OUTPUT_ISO")"
 rm -f -- "$OUTPUT_ISO"
-run xorriso -as mkisofs -r -J -joliet-long -iso-level 3 -V "$VOLID" \
-  "${BOOT_ARGS[@]}" -o "$OUTPUT_ISO" "$ISO_TREE"
+
+if [ "${#BOOT_ARGS[@]}" -gt 0 ]; then
+  log "rebuilding ISO with xorriso mkisofs, volume ID $VOLID"
+  run xorriso -as mkisofs -r -J -joliet-long -iso-level 3 -V "$VOLID" \
+    "${BOOT_ARGS[@]}" -o "$OUTPUT_ISO" "$ISO_TREE"
+else
+  # 24.04 ships no boot images as ISO files (the EFI image is a hidden El Torito
+  # partition), so a from-scratch mkisofs run cannot reproduce its boot setup.
+  # Replay the base ISO's own boot equipment instead and graft our tree on top.
+  log "replaying the base ISO's boot equipment, volume ID $VOLID"
+  REPLAY_ARGS=()
+  if [ "$SQUASHFS_HAD_GPG" -eq 1 ]; then
+    REPLAY_ARGS+=(-rm "/casper/$(basename -- "$SQUASHFS").gpg")
+  fi
+  run xorriso -volid "$VOLID" \
+    -indev "$BASE_ISO" -outdev "$OUTPUT_ISO" \
+    -map "$ISO_TREE" / \
+    "${REPLAY_ARGS[@]}" \
+    -boot_image any replay \
+    -compliance no_emul_toc -padding included
+fi
 
 [ -s "$OUTPUT_ISO" ] || die "xorriso produced no output ISO"
 iso_size="$(stat -c %s -- "$OUTPUT_ISO")"

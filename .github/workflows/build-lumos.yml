@@ -166,12 +166,27 @@ jobs:
             echo "KVM_AVAILABLE" > .kvm-state
           fi
 
-          # Boot the live session. 3 GB is the dv6 target; 600 s covers a slow
-          # TCG boot of a live desktop. Serial console is enabled at build time.
+          # Structural check: the rebuild must keep the base ISO's boot equipment.
+          if xorriso -indev "$ISO_NAME" -report_el_torito plain 2>/dev/null \
+               | grep -qiE 'el torito|boot img'; then
+            echo "PASS: rebuilt ISO still reports El Torito boot equipment"
+          else
+            echo "::error::rebuilt ISO lost its El Torito boot equipment"
+            exit 1
+          fi
+
+          # The base ISO is UEFI-only and keeps its GRUB menu inside the EFI boot
+          # image, so its kernel command line cannot be amended from the ISO tree.
+          # Boot the image's own kernel and initrd directly (SeaBIOS linuxboot)
+          # with the ISO attached as the live medium, so the serial log still
+          # exercises casper, the squashfs and the desktop session.
           sudo timeout --signal=TERM --kill-after=30s 600 \
             qemu-system-x86_64 \
               -m 3072 -smp 2 "${ACCEL[@]}" \
-              -drive file="$ISO_NAME",media=cdrom,readonly=on -boot d \
+              -kernel work/iso/casper/vmlinuz \
+              -initrd work/iso/casper/initrd \
+              -append "quiet splash console=ttyS0,115200n8 ---" \
+              -drive file="$ISO_NAME",media=cdrom,readonly=on \
               -display none -vga std \
               -serial "file:$SERIAL_LOG" \
               -no-reboot || echo "QEMU exited (timeout or guest halt); assertions follow"
