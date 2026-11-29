@@ -61,12 +61,13 @@ SKIP_HERMES=0
 SKIP_OLLAMA=0
 
 # Package set added on top of Xubuntu (Section 12, step 6). Xfce is already the
-# desktop; never ubuntu-desktop, never gnome-shell.
+# desktop; never ubuntu-desktop, never gnome-shell. Ulauncher is installed
+# separately below: it is not in the noble archive any more.
+ULAUNCHER_DEB_URL="https://github.com/Ulauncher/Ulauncher/releases/download/5.16.3/ulauncher_5.16.3_all.deb"
 PACKAGES=(
   xfce4
   xfce4-goodies
   plank
-  ulauncher
   vlc
   cheese
   python3-gi
@@ -245,6 +246,21 @@ log "installing LumOS package set (never ubuntu-desktop, never gnome-shell)"
 chroot_run apt-get update
 chroot_run apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
   install --no-install-recommends "${PACKAGES[@]}"
+
+# Ulauncher was dropped from the Ubuntu archive before noble. Use the
+# arch-independent .deb the project publishes when apt cannot provide it.
+if chroot_run apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+     install --no-install-recommends ulauncher; then
+  log "ulauncher installed from the Ubuntu archive"
+elif curl -fsSL --retry 3 --retry-delay 5 -o "$ROOTFS/tmp/ulauncher.deb" "$ULAUNCHER_DEB_URL" \
+  && chroot_run apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+       install --no-install-recommends /tmp/ulauncher.deb \
+  && chroot "$ROOTFS" dpkg-query -W -f='${Status}' ulauncher 2>/dev/null | grep -q 'install ok installed'; then
+  log "ulauncher installed from the official .deb (5.16.3)"
+else
+  log "WARNING: ulauncher unavailable (not in noble, official .deb install failed); shipping without it"
+fi
+rm -f -- "$ROOTFS/tmp/ulauncher.deb"
 
 for forbidden in ubuntu-desktop ubuntu-desktop-minimal gnome-shell; do
   if chroot "$ROOTFS" dpkg-query -W -f='${Status}' "$forbidden" 2>/dev/null | grep -q 'install ok installed'; then

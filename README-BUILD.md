@@ -51,7 +51,9 @@ The nine steps below are Section 12, in order.
    LumOS-v1-FULL.iso --serial-console`.
 6. **Remaster** (inside the script) - unpack ISO, `unsquashfs`, mount
    `/proc /sys /dev /dev/pts`, `policy-rc.d` returning 101, install
-   `xfce4 xfce4-goodies plank ulauncher vlc cheese python3-gi gir1.2-gtk-3.0`
+   `xfce4 xfce4-goodies plank vlc cheese python3-gi gir1.2-gtk-3.0` (plus
+   `ulauncher`, which left the archive, from its official 5.16.3 `.deb` with the
+   archive tried first)
    with `--no-install-recommends` (and refuse to continue if `ubuntu-desktop`
    or `gnome-shell` appears), copy `lumos/` to `/opt/lumos/`, install the Hermes
    skeleton with `HERMES_HOME=INSTALL_DIR=/opt/lumos/hermes-skel` and verify
