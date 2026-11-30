@@ -22,12 +22,9 @@ if [ ! -x /usr/local/bin/lumos-setup-wizard ]; then
   echo 'WARNING: /usr/local/bin/lumos-setup-wizard is missing' >>"$LOG"
 fi
 
-# Per-user provisioning copies this tree into each home, so it must be readable
-# by every account (never shared, always copied).
-if [ -d /opt/lumos/hermes-skel ]; then
-  chmod -R a+rX /opt/lumos/hermes-skel >>"$LOG" 2>&1 || \
-    echo 'WARNING: could not make the Hermes skeleton readable' >>"$LOG"
-fi
+# The skeleton's permissions are set at build time. Never chmod -R here: on the
+# live overlayfs every mode change copies the file up into RAM, which stalls a
+# 3 GB laptop for minutes and delays the desktop.
 
 # Relative timestamps in journal and logs after a fresh flash.
 if [ -f /etc/machine-id ] && [ ! -s /etc/machine-id ]; then

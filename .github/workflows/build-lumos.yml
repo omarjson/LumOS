@@ -185,7 +185,9 @@ jobs:
           # Boot the image's own kernel and initrd directly (SeaBIOS linuxboot)
           # with the ISO attached as the live medium, so the serial log still
           # exercises casper, the squashfs and the desktop session.
-          sudo timeout --signal=TERM --kill-after=30s 600 \
+          # snapd alone can take 3-4 minutes on a 3 GB TCG/KVM guest, so allow
+          # 15 minutes for the whole boot before the assertions run.
+          sudo timeout --signal=TERM --kill-after=30s 900 \
             qemu-system-x86_64 \
               -m 3072 -smp 2 "${ACCEL[@]}" \
               -kernel work/iso/casper/vmlinuz \

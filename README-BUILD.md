@@ -74,8 +74,8 @@ The nine steps below are Section 12, in order.
    `hermes --help`/`hermes doctor`, install Ollama, pull
    `hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` into
    `/usr/share/ollama/.ollama/models`, set a 30 s keep-alive, delete Ollama's
-   CUDA/ROCm/oneAPI runners (Section 4 is CPU-only; they were the largest
-   single payload in the image), clean apt, repack
+   CUDA/ROCm/oneAPI runners if the tarball ships them (Section 4 is CPU-only),
+   clean apt, repack
    with `mksquashfs -comp xz`, rewrite `md5sum.txt`, and rebuild with a
    `-isohybrid` volume ID `LumOS-v1-FULL`. Older bases (isolinux or
    `boot/grub/efi.img` in the tree) are rebuilt with    `xorriso -as mkisofs`;

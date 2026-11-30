@@ -5,14 +5,15 @@ Documentation=https://github.com/omarjson/LumOS
 # graphical half is the XDG autostart entry, which exits immediately once the
 # logged-in user has finished setup (Section 11).
 ConditionPathExists=!/var/lib/lumos/first-boot.log
+# Deliberately not ordered before the display manager: nothing may delay the
+# desktop, and the graphical wizard is the per-user autostart entry anyway.
 After=local-fs.target
-Before=display-manager.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/lib/lumos/lumos-first-boot
-TimeoutStartSec=120
+TimeoutStartSec=30
 
 [Install]
 WantedBy=multi-user.target

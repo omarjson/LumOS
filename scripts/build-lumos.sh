@@ -360,6 +360,27 @@ else
   fi
   [ -d "$ROOTFS$HERMES_SKEL" ] || die "Hermes installer did not create $HERMES_SKEL"
 
+  # Per-user provisioning copies this tree into each home, so every account must
+  # be able to read it. Do it here, once: a chmod -R at first boot would trigger
+  # an overlayfs copy-up of the whole runtime and stall a 3 GB laptop.
+  chmod -R a+rX "$ROOTFS$HERMES_SKEL"
+  log "HERMES_SKEL_PERMS=ok"
+
+  # The installer brings its own Python, Node, npm, ripgrep and ffmpeg, which
+  # makes this the largest single payload in the image. Drop only what is
+  # regenerable (bytecode caches) and record the breakdown, so the size is
+  # explainable from the log instead of guessed at.
+  find "$ROOTFS$HERMES_SKEL" -type d -name __pycache__ -prune -exec rm -rf -- {} + 2>/dev/null || true
+  find "$ROOTFS$HERMES_SKEL" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
+  log "SIZE hermes-skel $(du -sh -- "$ROOTFS$HERMES_SKEL" | cut -f1) after bytecode-cache prune"
+  {
+    echo "hermes skeleton breakdown (depth 1, then depth 2):"
+    du -xhd1 -- "$ROOTFS$HERMES_SKEL" 2>/dev/null | sort -h | tail -12
+    du -xhd2 -- "$ROOTFS$HERMES_SKEL" 2>/dev/null | sort -h | tail -20
+    echo "largest files:"
+    find "$ROOTFS$HERMES_SKEL" -type f -printf '%s %p\n' 2>/dev/null | sort -n | tail -10
+  } >>"$LOG_FILE" 2>&1
+
   log "verifying the Hermes skeleton (hermes --help)"
   run chroot "$ROOTFS" env HOME=/root HERMES_HOME="$HERMES_SKEL" bash -lc 'hermes --help'
   # Register the on-device LumOS skills with Hermes (Section 3). The wizard also
@@ -422,10 +443,10 @@ EOF
 
   [ -d "$ROOTFS$OLLAMA_MODELS_DIR" ] || die "Ollama model directory is missing after pull"
 
-  # Section 4: CPU-only inference. Ollama's Linux tarball also ships CUDA, ROCm
-  # and oneAPI runners. They need AVX and a GPU the reference dv6 does not have,
-  # and they were the largest single payload in the image (roughly 1.5-2 GB of
-  # barely-compressible shared objects). Drop them and keep the plain cpu runner.
+  # Section 4: CPU-only inference. When Ollama's tarball ships CUDA, ROCm or
+  # oneAPI runners (some versions do, some do not), they are dead weight on the
+  # reference dv6: they need AVX and a GPU it does not have. Drop them and keep
+  # the plain cpu runner.
   gpu_bytes=0
   for gpu_path in "$ROOTFS"/usr/lib/ollama/cuda_v* "$ROOTFS"/usr/lib/ollama/rocm \
                   "$ROOTFS"/usr/lib/ollama/oneapi; do
