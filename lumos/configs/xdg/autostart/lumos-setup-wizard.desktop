@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Set up LumOS
+Comment=First-boot setup for your LumOS profiles, Hermes brain, skills and backup
+Exec=/usr/local/bin/lumos-setup-wizard --autostart
+Icon=lumos
+Terminal=false
+NoDisplay=false
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=4

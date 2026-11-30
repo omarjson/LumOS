@@ -13,18 +13,29 @@ Files involved:
 | `LumOS-AI-Agent-Prompt.md` | the spec these files implement (Section 12 is the workflow contract) |
 | `BUILD-LOG.txt` | written by the build script and uploaded with every run |
 
-## Status of this scaffold
+## The LumOS layer (`lumos/`)
 
-The workflow and the build script are complete and self-contained. Two inputs
-they expect are not in this repository yet:
+The image is only LumOS because this directory is baked into `/opt/lumos`. The
+build now treats it as required: a missing file fails the build instead of
+shipping empty placeholders.
 
-* `lumos/` - the LumOS layer (Skills, Setup Wizard, wallpapers, configs). When it
-  is missing the script creates empty `/opt/lumos/` placeholders, logs a warning
-  and continues, so the pipeline is testable before the layer lands.
-* `lumos/configs/systemd/lumos-setup-wizard.service` - when present it is
-  installed and enabled and the build log records `WIZARD_AUTOSTART=enabled`;
-  the QEMU step asserts on that line instead of pretending a serial log can see
-  a GTK window.
+| Path | What it is | Where it ships |
+| --- | --- | --- |
+| `lumos/wizard/lumos-setup-wizard.py` | the ten-screen GTK 3 Setup Wizard (Section 11) | `/usr/local/bin/lumos-setup-wizard` |
+| `lumos/wizard/lumos-first-boot` | one-shot root preparation for the wizard | `/usr/local/lib/lumos/lumos-first-boot` |
+| `lumos/wizard/lumos-provision-user` | creates a Guardian/Learner account and its own Hermes home | `/usr/local/lib/lumos/lumos-provision-user` |
+| `lumos/configs/systemd/lumos-setup-wizard.service` | first-boot unit, enabled in `multi-user.target` | `/etc/systemd/system/` |
+| `lumos/configs/xdg/autostart/lumos-setup-wizard.desktop` | launches the wizard in the Xfce session | `/etc/xdg/autostart/` |
+| `lumos/configs/polkit/org.lumos.provision.policy` | lets the wizard create accounts through pkexec | `/usr/share/polkit-1/actions/` |
+| `lumos/skills/lumos/*/SKILL.md` | 35 Hermes skills, one per Section 8 module | `/opt/lumos/skills/lumos/`, then each user's `~/.hermes/skills/lumos/` |
+| `lumos/configs/skills.json` | the toggle list and RAM estimates the wizard shows | `/opt/lumos/configs/` |
+| `lumos/wallpapers/*.jpg` | six glassy wallpapers, three dark and three light | `/usr/share/backgrounds/lumos/` |
+| `lumos/configs/{gtk,xfconf,plank}/` | glass CSS, default Xfce backdrop, transparent dock | `/usr/share/lumos/gtk/`, `/etc/xdg/xfce4/`, copied into the user's home by the wizard |
+
+State is per user in `~/.lumos/` (`setup-state.json`, `setup.log`,
+`skills-state.json`), which is Section 3's rule that `~/.lumos` holds state and
+not a second skill tree. The wizard resumes at the screen it saved, and skips
+itself when it is launched from the live medium rather than an installed system.
 
 Hermes and Ollama are baked in from the network at build time, as Section 3 and
 Section 4 require.
@@ -55,11 +66,16 @@ The nine steps below are Section 12, in order.
    `ulauncher`, which left the archive, from its official 5.16.3 `.deb` with the
    archive tried first)
    with `--no-install-recommends` (and refuse to continue if `ubuntu-desktop`
-   or `gnome-shell` appears), copy `lumos/` to `/opt/lumos/`, install the Hermes
+   or `gnome-shell` appears; `xfce4-polkit` is installed best-effort so the
+   wizard can authenticate pkexec), copy `lumos/` to `/opt/lumos/` and install
+   the wizard, its unit, its autostart entry, the polkit action and the six
+   wallpapers, install the Hermes
    skeleton with `HERMES_HOME=INSTALL_DIR=/opt/lumos/hermes-skel` and verify
    `hermes --help`/`hermes doctor`, install Ollama, pull
    `hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` into
-   `/usr/share/ollama/.ollama/models`, set a 30 s keep-alive, clean apt, repack
+   `/usr/share/ollama/.ollama/models`, set a 30 s keep-alive, delete Ollama's
+   CUDA/ROCm/oneAPI runners (Section 4 is CPU-only; they were the largest
+   single payload in the image), clean apt, repack
    with `mksquashfs -comp xz`, rewrite `md5sum.txt`, and rebuild with a
    `-isohybrid` volume ID `LumOS-v1-FULL`. Older bases (isolinux or
    `boot/grub/efi.img` in the tree) are rebuilt with    `xorriso -as mkisofs`;
@@ -193,8 +209,13 @@ source are in the repository.
 
 ## Limitations to keep in mind
 
-* Release assets are capped at 2 GiB each. The ISO is 4-5 GB, so it is always
-  split into three parts of 1900 MiB.
+* Release assets are capped at 2 GiB each. The image is normally 5-7 GB, so it
+  is split into 1900 MiB parts; the number of parts follows the ISO size and is
+  checked against the 2 GiB limit before upload.
+* The image size is dominated by the pinned Xubuntu base (4.3 GB ISO) plus the
+  desktop layer the build rewrites, the per-user Hermes runtime (its own Python
+  and Node) and the 533 MB model. `BUILD-LOG.txt` records the uncompressed size
+  of each payload and the old vs new squashfs so a size change is explainable.
 * Hermes and Ollama are installed at build time, so the workflow needs network
   access during the chroot. A failed Hermes install fails the build rather than
   shipping an image without an agent.

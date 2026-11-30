@@ -131,15 +131,20 @@ jobs:
             --serial-console
           ls -l "$ISO_NAME" BUILD-LOG.txt
 
-      - name: Report wizard autostart state from build log
+      - name: Require the LumOS layer in the image
         if: always()
         run: |
           set -euo pipefail
-          if grep -q 'WIZARD_AUTOSTART=enabled' BUILD-LOG.txt 2>/dev/null; then
-            echo "Wizard autostart unit is enabled in the image."
-          else
-            echo "::warning::WIZARD_AUTOSTART=absent: the lumos/ layer (Setup Wizard unit) is not in this repo yet, so wizard boot behaviour cannot be asserted."
-          fi
+          grep -E '^(WIZARD_AUTOSTART|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SIZE|new squashfs layer)' \
+            BUILD-LOG.txt || true
+          for marker in WIZARD_AUTOSTART=enabled LUMOS_WIZARD_SCRIPT=ok \
+                        LUMOS_SKILLS=35 LUMOS_WALLPAPERS=6; do
+            if ! grep -q "$marker" BUILD-LOG.txt 2>/dev/null; then
+              echo "::error::$marker is missing from BUILD-LOG.txt: the lumos/ layer did not reach the image."
+              exit 1
+            fi
+          done
+          echo "LumOS layer present: wizard installed and enabled, 35 skills, 6 wallpapers."
 
       # --- Section 12, step 7 ------------------------------------------------
       - name: QEMU smoke test (3 GB RAM, KVM where available)
@@ -223,7 +228,8 @@ jobs:
           if grep -q 'WIZARD_AUTOSTART=enabled' BUILD-LOG.txt; then
             echo "PASS: setup wizard autostart unit enabled in the image"
           else
-            echo "::warning::setup wizard not in the image yet; skipping the autostart assertion."
+            echo "::error::the setup wizard is not enabled in the image (Section 11 requires it)."
+            exit 1
           fi
 
       # --- Section 12, step 8 ------------------------------------------------

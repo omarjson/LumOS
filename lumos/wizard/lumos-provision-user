@@ -1,0 +1,116 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Create one LumOS account and provision its own Hermes home from the skeleton.
+#
+# Runs as root through polkit:
+#   pkexec /usr/local/lib/lumos/lumos-provision-user --request /path/to/request.json
+#
+# The request file is written by the Setup Wizard with mode 0600 and holds:
+#   username, display_name, role (guardian|learner), password, pin
+# Secrets never appear on a command line, so they cannot leak through ps.
+set -eu
+
+SKEL=/opt/lumos/hermes-skel
+SKILLS=/opt/lumos/skills/lumos
+LOG=/var/lib/lumos/provision.log
+
+log() {
+  printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >>"$LOG"
+}
+
+[ "$(id -u)" -eq 0 ] || { log "refused: not root"; exit 1; }
+[ "${1:-}" = "--request" ] && [ -n "${2:-}" ] || { echo "usage: $0 --request FILE" >&2; exit 2; }
+REQUEST="$2"
+[ -r "$REQUEST" ] || { log "refused: cannot read $REQUEST"; exit 1; }
+
+install -d -m 0700 /var/lib/lumos
+umask 077
+
+read_field() {
+  python3 - "$REQUEST" "$1" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    value = json.load(handle).get(sys.argv[2], "")
+print(value if isinstance(value, str) else "")
+PY
+}
+
+username="$(read_field username)"
+display_name="$(read_field display_name)"
+role="$(read_field role)"
+password="$(read_field password)"
+pin="$(read_field pin)"
+
+case "$username" in
+  ''|*[!a-z0-9_-]*) log "refused: bad username '$username'"; exit 2 ;;
+esac
+case "$role" in guardian|learner) : ;; *) log "refused: bad role '$role'"; exit 2 ;; esac
+[ "${#username}" -le 32 ] || { log "refused: username too long"; exit 2; }
+
+if ! id "$username" >/dev/null 2>&1; then
+  log "creating $role account $username"
+  useradd --create-home --shell /bin/bash --comment "${display_name:-$username}" "$username"
+else
+  log "account $username already exists; updating"
+fi
+HOME_DIR="$(getent passwd "$username" | cut -d: -f6)"
+[ -n "$HOME_DIR" ] && [ -d "$HOME_DIR" ] || { log "refused: no home for $username"; exit 1; }
+
+if [ -n "$password" ]; then
+  printf '%s:%s\n' "$username" "$password" | chpasswd
+  log "password set for $username"
+fi
+
+# Guardian approves installs and system changes; Learners never get sudo.
+if [ "$role" = guardian ]; then
+  for group in adm sudo audio video plugdev; do
+    getent group "$group" >/dev/null 2>&1 && usermod -aG "$group" "$username" || true
+  done
+else
+  for group in audio video plugdev; do
+    getent group "$group" >/dev/null 2>&1 && usermod -aG "$group" "$username" || true
+  done
+fi
+
+# 1) Per-user Hermes install: copy the skeleton, never share or symlink it.
+if [ -d "$SKEL" ]; then
+  install -d -o "$username" -g "$username" -m 0700 "$HOME_DIR/.hermes"
+  cp -a "$SKEL/." "$HOME_DIR/.hermes/" 2>>"$LOG" || log "WARNING: skeleton copy partly failed"
+  chown -R "$username:$username" "$HOME_DIR/.hermes"
+  log "hermes home provisioned from $SKEL"
+else
+  log "WARNING: $SKEL is missing; $username has no Hermes yet"
+fi
+
+# 2) LumOS skills for this profile (Section 3: ~/.hermes/skills/lumos/).
+if [ -d "$SKILLS" ]; then
+  install -d -o "$username" -g "$username" -m 0755 "$HOME_DIR/.hermes/skills"
+  cp -a "$SKILLS" "$HOME_DIR/.hermes/skills/lumos" 2>>"$LOG" || log "WARNING: skill copy failed"
+  chown -R "$username:$username" "$HOME_DIR/.hermes/skills/lumos"
+fi
+
+# 3) LumOS state directory (Section 3: ~/.lumos holds state, not a skill tree).
+install -d -o "$username" -g "$username" -m 0700 "$HOME_DIR/.lumos"
+if [ -n "$pin" ]; then
+  printf '%s\n' "$pin" >"$HOME_DIR/.lumos/guardian-pin"
+  chown "$username:$username" "$HOME_DIR/.lumos/guardian-pin"
+  chmod 0600 "$HOME_DIR/.lumos/guardian-pin"
+fi
+
+# 4) A real isolated Hermes profile per user: one config, sessions, memory.
+hermes_bin=""
+for candidate in "$HOME_DIR/.hermes/hermes" "$HOME_DIR/.hermes/bin/hermes"; do
+  [ -x "$candidate" ] && { hermes_bin="$candidate"; break; }
+done
+if [ -n "$hermes_bin" ]; then
+  if command -v runuser >/dev/null 2>&1; then
+    timeout 180 runuser -u "$username" -- env HOME="$HOME_DIR" HERMES_HOME="$HOME_DIR/.hermes" \
+      "$hermes_bin" profile create "$username" >>"$LOG" 2>&1 || \
+      log "WARNING: hermes profile create failed for $username (see above)"
+  fi
+else
+  log "WARNING: no hermes executable in $HOME_DIR/.hermes"
+fi
+
+log "provisioned $role $username"
+exit 0

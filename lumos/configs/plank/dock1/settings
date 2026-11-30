@@ -1,0 +1,12 @@
+[Plank Dock]
+Theme=Transparent
+IconSize=44
+ZoomEnabled=true
+ZoomPercent=130
+HideMode=0
+Alignment=3
+LockItems=false
+AutoPinning=true
+ShowDockItem=true
+Tooltips=true
+PressureReveal=false

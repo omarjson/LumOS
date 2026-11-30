@@ -200,6 +200,7 @@ if [ -f "$ISO_TREE/casper/minimal.squashfs" ]; then
   # the *.live.squashfs layer is the overlay the live session runs on top of it.
   SQUASHFS="$ISO_TREE/casper/minimal.squashfs"
   SQUASHFS_SIZE="$ISO_TREE/casper/minimal.size"
+  SQUASHFS_BASE_BYTES="$(stat -c %s -- "$SQUASHFS")"
   log "24.04 layered casper layout; remastering casper/minimal.squashfs (install base)"
   ls -1 "$ISO_TREE/casper" | grep -q '\.live\.squashfs$' \
     || log "WARNING: no casper *.live.squashfs layer; live session and installed system may differ"
@@ -269,33 +270,79 @@ for forbidden in ubuntu-desktop ubuntu-desktop-minimal gnome-shell; do
 done
 log "desktop check passed: still Xfce only"
 
+# A polkit agent lets the Setup Wizard authenticate pkexec when it creates the
+# Guardian and Learner accounts. Missing it is not fatal: the wizard then says
+# an administrator has to finish instead of silently doing nothing.
+if chroot_run apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+     install --no-install-recommends xfce4-polkit; then
+  log "POLKIT_AGENT=xfce4-polkit"
+else
+  log "WARNING: xfce4-polkit is unavailable; profile creation will ask for an administrator"
+fi
+
 # ------------------------------------------------------------- LumOS layer --
-mkdir -p -- "$ROOTFS/opt/lumos"
-if [ -d "$REPO_ROOT/lumos" ]; then
-  log "copying LumOS layer from $REPO_ROOT/lumos into /opt/lumos"
-  run rsync -a --info=stats2 "$REPO_ROOT/lumos/" "$ROOTFS/opt/lumos/"
-else
-  log "WARNING: no lumos/ layer in the repo yet - creating empty /opt/lumos placeholders"
-  mkdir -p -- "$ROOTFS/opt/lumos/skills" "$ROOTFS/opt/lumos/wizard" \
-            "$ROOTFS/opt/lumos/wallpapers" "$ROOTFS/opt/lumos/configs"
-fi
+[ -d "$REPO_ROOT/lumos" ] \
+  || die "the LumOS layer (lumos/) is missing; an image must never ship empty /opt/lumos placeholders"
+log "copying LumOS layer from $REPO_ROOT/lumos into /opt/lumos"
+run rsync -a --info=stats2 "$REPO_ROOT/lumos/" "$ROOTFS/opt/lumos/"
 
-if [ -d "$ROOTFS/opt/lumos/wallpapers" ] && [ -n "$(ls -A "$ROOTFS/opt/lumos/wallpapers" 2>/dev/null)" ]; then
-  mkdir -p -- "$ROOTFS/usr/share/backgrounds/lumos"
-  run rsync -a "$ROOTFS/opt/lumos/wallpapers/" "$ROOTFS/usr/share/backgrounds/lumos/"
-fi
+# The layer's layout is fixed. A missing file is a build error, not a warning:
+# the image is only LumOS if the wizard, the skills and the wallpapers are in it.
+for required in \
+  opt/lumos/wizard/lumos-setup-wizard.py \
+  opt/lumos/wizard/lumos-first-boot \
+  opt/lumos/wizard/lumos-provision-user \
+  opt/lumos/configs/systemd/lumos-setup-wizard.service \
+  opt/lumos/configs/xdg/autostart/lumos-setup-wizard.desktop \
+  opt/lumos/configs/polkit/org.lumos.provision.policy \
+  opt/lumos/configs/skills.json ; do
+  [ -f "$ROOTFS/$required" ] || die "lumos/ layer is incomplete: $required is missing"
+done
 
-# Wizard autostart. The layer owns the unit; the build only installs and enables
-# it, so the QEMU test can assert it is enabled (Section 12, step 7).
-WIZARD_UNIT_SRC="$ROOTFS/opt/lumos/configs/systemd/lumos-setup-wizard.service"
-if [ -f "$WIZARD_UNIT_SRC" ]; then
-  install -m 0644 "$WIZARD_UNIT_SRC" "$ROOTFS/etc/systemd/system/lumos-setup-wizard.service"
-  chroot "$ROOTFS" systemctl --root=/ enable lumos-setup-wizard.service >>"$LOG_FILE" 2>&1 \
-    || die "could not enable lumos-setup-wizard.service"
-  log "WIZARD_AUTOSTART=enabled"
-else
-  log "WIZARD_AUTOSTART=absent (lumos/configs/systemd/lumos-setup-wizard.service not in repo yet)"
-fi
+install -d -- "$ROOTFS/usr/local/bin" "$ROOTFS/usr/local/lib/lumos" \
+              "$ROOTFS/usr/share/lumos/gtk" "$ROOTFS/usr/share/polkit-1/actions" \
+              "$ROOTFS/etc/xdg/autostart" "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
+install -m 0755 "$ROOTFS/opt/lumos/wizard/lumos-setup-wizard.py" \
+  "$ROOTFS/usr/local/bin/lumos-setup-wizard"
+install -m 0755 "$ROOTFS/opt/lumos/wizard/lumos-first-boot" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-first-boot"
+install -m 0755 "$ROOTFS/opt/lumos/wizard/lumos-provision-user" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-provision-user"
+install -m 0644 "$ROOTFS/opt/lumos/configs/gtk/lumos-glass.css" \
+  "$ROOTFS/usr/share/lumos/gtk/lumos-glass.css"
+install -m 0644 "$ROOTFS/opt/lumos/configs/polkit/org.lumos.provision.policy" \
+  "$ROOTFS/usr/share/polkit-1/actions/org.lumos.provision.policy"
+install -m 0644 "$ROOTFS/opt/lumos/configs/xfconf/xfce4-desktop.xml" \
+  "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
+install -m 0644 "$ROOTFS/opt/lumos/configs/xdg/autostart/lumos-setup-wizard.desktop" \
+  "$ROOTFS/etc/xdg/autostart/lumos-setup-wizard.desktop"
+log "LUMOS_WIZARD_SCRIPT=ok"
+
+# Section 7: six wallpapers, three dark and three light. Xfce and the wizard's
+# picker both read the installed copy, not the layer.
+wallpaper_count="$(find "$ROOTFS/opt/lumos/wallpapers" -maxdepth 1 -type f \
+  \( -iname '*.jpg' -o -iname '*.png' \) | wc -l)"
+[ "$wallpaper_count" -ge 6 ] \
+  || die "lumos/wallpapers has $wallpaper_count images, expected at least 6 (Section 7)"
+install -d -- "$ROOTFS/usr/share/backgrounds/lumos"
+cp -a "$ROOTFS/opt/lumos/wallpapers/." "$ROOTFS/usr/share/backgrounds/lumos/"
+log "LUMOS_WALLPAPERS=$wallpaper_count"
+
+skill_count="$(find "$ROOTFS/opt/lumos/skills/lumos" -name SKILL.md | wc -l)"
+[ "$skill_count" -ge 35 ] \
+  || die "lumos/skills/lumos has $skill_count skills, expected all 35 Section 8 modules"
+log "LUMOS_SKILLS=$skill_count"
+
+# Wizard autostart. The layer owns the unit and the XDG entry; the build only
+# installs and enables them, so the QEMU test can assert on the enabled unit
+# (Section 12, step 7) instead of pretending serial output shows a GTK window.
+install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-setup-wizard.service" \
+  "$ROOTFS/etc/systemd/system/lumos-setup-wizard.service"
+chroot "$ROOTFS" systemctl --root=/ enable lumos-setup-wizard.service >>"$LOG_FILE" 2>&1 \
+  || die "could not enable lumos-setup-wizard.service"
+[ -e "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-setup-wizard.service" ] \
+  || die "lumos-setup-wizard.service is not linked into multi-user.target"
+log "WIZARD_AUTOSTART=enabled"
 
 printf '%s\n' "$DISK_INFO_NAME" >"$ROOTFS/etc/lumos-release"
 
@@ -313,6 +360,14 @@ else
 
   log "verifying the Hermes skeleton (hermes --help)"
   run chroot "$ROOTFS" env HOME=/root HERMES_HOME="$HERMES_SKEL" bash -lc 'hermes --help'
+  # Register the on-device LumOS skills with Hermes (Section 3). The wizard also
+  # copies them into each user's own profile, so a failure here is not fatal.
+  if chroot "$ROOTFS" env HOME=/root HERMES_HOME="$HERMES_SKEL" \
+       bash -lc 'timeout 120 hermes skills tap /opt/lumos/skills' >>"$LOG_FILE" 2>&1; then
+    log "HERMES_SKILLS_TAP=ok"
+  else
+    log "WARNING: hermes skills tap /opt/lumos/skills failed; the wizard still installs skills per user"
+  fi
   if ! run chroot "$ROOTFS" env HOME=/root HERMES_HOME="$HERMES_SKEL" bash -lc 'hermes doctor'; then
     log "WARNING: hermes doctor reported issues on the fresh skeleton (see log)"
   fi
@@ -364,6 +419,31 @@ EOF
   unset ollama_pid
 
   [ -d "$ROOTFS$OLLAMA_MODELS_DIR" ] || die "Ollama model directory is missing after pull"
+
+  # Section 4: CPU-only inference. Ollama's Linux tarball also ships CUDA, ROCm
+  # and oneAPI runners. They need AVX and a GPU the reference dv6 does not have,
+  # and they were the largest single payload in the image (roughly 1.5-2 GB of
+  # barely-compressible shared objects). Drop them and keep the plain cpu runner.
+  gpu_bytes=0
+  for gpu_path in "$ROOTFS"/usr/lib/ollama/cuda_v* "$ROOTFS"/usr/lib/ollama/rocm \
+                  "$ROOTFS"/usr/lib/ollama/oneapi; do
+    [ -e "$gpu_path" ] || continue
+    gpu_bytes=$((gpu_bytes + $(du -sb -- "$gpu_path" | cut -f1)))
+    rm -rf -- "$gpu_path"
+  done
+  mapfile -t gpu_libs < <(find "$ROOTFS/usr/lib/ollama" -maxdepth 1 -type f \
+    \( -name 'libggml*cuda*' -o -name 'libggml*rocm*' -o -name 'libggml*hip*' \) 2>/dev/null)
+  for gpu_lib in "${gpu_libs[@]}"; do
+    gpu_bytes=$((gpu_bytes + $(du -sb -- "$gpu_lib" | cut -f1)))
+    rm -f -- "$gpu_lib"
+  done
+  log "OLLAMA_GPU_LIBS=pruned $((gpu_bytes / 1024 / 1024)) MB of GPU runners (CPU-only image, Section 4)"
+  if chroot "$ROOTFS" env HOME=/root ollama --version >>"$LOG_FILE" 2>&1; then
+    log "OLLAMA_CPU_ONLY=ok"
+  else
+    log "WARNING: ollama --version failed after pruning the GPU runners; see the log"
+  fi
+
   log "OLLAMA_MODEL=ok"
 fi
 
@@ -384,6 +464,15 @@ ln -sf ../run/systemd/resolve/stub-resolv.conf "$ROOTFS/etc/resolv.conf"
 
 # Break the loop devices' view before squashing; du -x must not walk bind mounts.
 unmount_all
+
+# Size accounting for the log: where the payload goes, so a fat image is
+# explainable from the build log alone.
+log "image payload sizes (uncompressed):"
+for payload in opt/lumos opt/lumos/hermes-skel opt/lumos/skills usr/lib/ollama \
+               usr/share/ollama/.ollama/models usr/share/backgrounds/lumos; do
+  [ -e "$ROOTFS/$payload" ] || continue
+  log "SIZE $payload $(du -sh -- "$ROOTFS/$payload" 2>/dev/null | cut -f1)"
+done
 
 # ------------------------------------------------- optional serial console --
 if [ "$SERIAL_CONSOLE" -eq 1 ]; then
@@ -417,6 +506,7 @@ fi
 
 log "repacking squashfs with xz"
 run mksquashfs "$ROOTFS" "$SQUASHFS" -noappend -comp xz -b 1M -processors "$(nproc)"
+log "new squashfs layer $(basename -- "$SQUASHFS"): $(stat -c %s -- "$SQUASHFS") bytes (base was ${SQUASHFS_BASE_BYTES:-unknown} bytes)"
 
 log "regenerating md5sum.txt"
 if ( cd "$ISO_TREE" && find . -type f ! -name md5sum.txt -print0 | sort -z | xargs -0 -r md5sum ) >"$ISO_TREE/md5sum.txt" 2>>"$LOG_FILE"; then

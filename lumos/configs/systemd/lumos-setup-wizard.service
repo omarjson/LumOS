@@ -1,0 +1,18 @@
+[Unit]
+Description=LumOS Setup Wizard first-boot gate
+Documentation=https://github.com/omarjson/LumOS
+# One-shot: prepare the machine-side state the per-user wizard needs. The
+# graphical half is the XDG autostart entry, which exits immediately once the
+# logged-in user has finished setup (Section 11).
+ConditionPathExists=!/var/lib/lumos/first-boot.log
+After=local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/lumos/lumos-first-boot
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

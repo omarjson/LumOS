@@ -1,0 +1,282 @@
+[
+  {
+    "id": "buddy",
+    "name": "Buddy",
+    "number": 1,
+    "default": true,
+    "ram_mb": 60,
+    "summary": "Buddy is the Hermes agent face for this Learner: teacher, friend, funny, with memory."
+  },
+  {
+    "id": "brief",
+    "name": "Brief",
+    "number": 2,
+    "default": true,
+    "ram_mb": 40,
+    "summary": "A 30 second morning brief: weather, calendar, learning, one important notification."
+  },
+  {
+    "id": "tasks",
+    "name": "Tasks",
+    "number": 3,
+    "default": true,
+    "ram_mb": 20,
+    "summary": "Buddy breaks a big task into small steps, with reminders, per Learner."
+  },
+  {
+    "id": "butler",
+    "name": "Butler",
+    "number": 4,
+    "default": true,
+    "ram_mb": 40,
+    "summary": "File Butler: saving rules, auto-delete (7/30/90 days), keep rules, sorts Downloads."
+  },
+  {
+    "id": "split-learn",
+    "name": "Split Learn",
+    "number": 5,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Up to six panes, movable and resizable, with saved presets (Study, Code, Watch+Note, Read+Write)."
+  },
+  {
+    "id": "offline-wiki",
+    "name": "Offline Wiki",
+    "number": 6,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Offline Wikipedia search with Buddy explaining the result, no internet needed."
+  },
+  {
+    "id": "exam-mode",
+    "name": "Exam Mode",
+    "number": 7,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Locks distracting apps for a set time; only Notes, Docs and Calculator stay."
+  },
+  {
+    "id": "capture",
+    "name": "Capture",
+    "number": 8,
+    "default": true,
+    "ram_mb": 30,
+    "summary": "Circle to Search / Circle to Ask: screenshot, annotate, Buddy explains it."
+  },
+  {
+    "id": "voice-notes",
+    "name": "Voice Notes",
+    "number": 9,
+    "default": true,
+    "ram_mb": 40,
+    "summary": "Hold the mic, talk, and Buddy turns it into a clean note in the Journal."
+  },
+  {
+    "id": "auto-education",
+    "name": "Auto-Education",
+    "number": 10,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Journal + Voice Notes + Brief + Playground loop that suggests the next learning step."
+  },
+  {
+    "id": "translator",
+    "name": "Translator",
+    "number": 11,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "System-wide translate: selected text, right-click, live dictation, whole documents."
+  },
+  {
+    "id": "eye-care",
+    "name": "Eye Care",
+    "number": 12,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Blue light filter with a slider, sunset-to-sunrise schedule and 20 minute break reminders."
+  },
+  {
+    "id": "accessibility",
+    "name": "Accessibility",
+    "number": 13,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "One panel: text to speech for any document, dyslexia-friendly font, high contrast, big text."
+  },
+  {
+    "id": "phone-webcam",
+    "name": "Phone as Webcam",
+    "number": 14,
+    "default": true,
+    "ram_mb": 25,
+    "summary": "Use an Android or iPhone camera and mic as the laptop webcam, over USB or Wi-Fi."
+  },
+  {
+    "id": "file-tools",
+    "name": "File Tools",
+    "number": 15,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Analyse and optimise files, compress and uncompress, rename in bulk, find duplicates."
+  },
+  {
+    "id": "notes",
+    "name": "Notes",
+    "number": 16,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Notes app plus Obsidian, part of the Learn Pack."
+  },
+  {
+    "id": "gallery",
+    "name": "Gallery",
+    "number": 17,
+    "default": true,
+    "ram_mb": 30,
+    "summary": "Photo gallery with albums, favourites and basic edits."
+  },
+  {
+    "id": "media",
+    "name": "Media",
+    "number": 18,
+    "default": true,
+    "ram_mb": 40,
+    "summary": "VLC playback plus camera viewfinder and camera/mic support."
+  },
+  {
+    "id": "adobe-alternatives",
+    "name": "Adobe Alternatives",
+    "number": 19,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Launcher for the Creative Pack: GIMP, Inkscape, Kdenlive and friends."
+  },
+  {
+    "id": "dev",
+    "name": "Dev",
+    "number": 20,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Dev Pack: VS Code, coding agents, OpenCode, Antigravity and other IDEs."
+  },
+  {
+    "id": "dns",
+    "name": "DNS",
+    "number": 21,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "DNS settings panel: automatic, a privacy resolver, or a custom server."
+  },
+  {
+    "id": "tailscale",
+    "name": "Tailscale",
+    "number": 22,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Tailscale from the Store, for remote access and Code Battle across machines."
+  },
+  {
+    "id": "phone-connection",
+    "name": "Phone Connection",
+    "number": 23,
+    "default": true,
+    "ram_mb": 30,
+    "summary": "Android and iPhone link: notifications on the laptop, gallery sync, file transfer."
+  },
+  {
+    "id": "cast",
+    "name": "Cast",
+    "number": 24,
+    "default": true,
+    "ram_mb": 30,
+    "summary": "One Cast button: cast screen, window, file or audio to a TV, phone or another LumOS PC."
+  },
+  {
+    "id": "share",
+    "name": "Share",
+    "number": 25,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Share files, Forge apps, wallpapers and themes, with Guardian approval."
+  },
+  {
+    "id": "backup",
+    "name": "Backup",
+    "number": 26,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Modular backup to USB, a folder, Google Drive or another LumOS PC, encrypted and scheduled."
+  },
+  {
+    "id": "vault",
+    "name": "Vault",
+    "number": 27,
+    "default": true,
+    "ram_mb": 0,
+    "summary": "Encrypted Vault for important files, locked behind the Guardian or the owner."
+  },
+  {
+    "id": "repair",
+    "name": "Repair Mode",
+    "number": 28,
+    "default": true,
+    "ram_mb": 20,
+    "summary": "Self-diagnosis: Hermes Doctor, LumOS Health Guard, fan/storage/driver checks, AI fixes with approval."
+  },
+  {
+    "id": "power",
+    "name": "Power",
+    "number": 29,
+    "default": true,
+    "ram_mb": 20,
+    "summary": "Low Power, Balanced and High Power profiles for the 3 GB reference laptop."
+  },
+  {
+    "id": "fan-controls",
+    "name": "Fan Controls",
+    "number": 30,
+    "default": true,
+    "ram_mb": 10,
+    "summary": "Fan profiles (manual/auto) for laptops that expose a fan interface."
+  },
+  {
+    "id": "store",
+    "name": "Store",
+    "number": 31,
+    "default": true,
+    "ram_mb": 40,
+    "summary": "The LumOS Store: updates plus the Creative, Dev and Learn packs."
+  },
+  {
+    "id": "garden",
+    "name": "Garden",
+    "number": 32,
+    "default": false,
+    "ram_mb": 0,
+    "summary": "A calm habit garden: one plant per completed task or reading session, visual only."
+  },
+  {
+    "id": "dreams",
+    "name": "Dreams",
+    "number": 33,
+    "default": false,
+    "ram_mb": 90,
+    "summary": "Bedtime wind-down: a slow visual, a 3 minute breathing timer and Buddy reading the journal."
+  },
+  {
+    "id": "arcade",
+    "name": "Arcade",
+    "number": 34,
+    "default": false,
+    "ram_mb": 60,
+    "summary": "Code Battle board plus offline classics: chess, solitaire and a typing drill."
+  },
+  {
+    "id": "radio",
+    "name": "Radio",
+    "number": 35,
+    "default": false,
+    "ram_mb": 50,
+    "summary": "Local and internet radio with VLC, a small station list, a sleep timer and one favourite per Learner."
+  }
+]

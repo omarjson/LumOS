@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# LumOS first boot, machine side (run once by lumos-setup-wizard.service).
+#
+# The graphical Setup Wizard is the per-user XDG autostart entry; this script
+# only prepares what the wizard needs as root and records that the image booted.
+set -eu
+
+STATE_DIR=/var/lib/lumos
+LOG="$STATE_DIR/first-boot.log"
+
+install -d -m 0755 "$STATE_DIR"
+install -d -m 0700 "$STATE_DIR/requests"
+
+{
+  printf 'first boot: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  printf 'image: %s\n' "$(cat /etc/lumos-release 2>/dev/null || echo 'LumOS v1')"
+  printf 'kernel: %s\n' "$(uname -r)"
+} >"$LOG"
+
+if [ ! -x /usr/local/bin/lumos-setup-wizard ]; then
+  echo 'WARNING: /usr/local/bin/lumos-setup-wizard is missing' >>"$LOG"
+fi
+
+# Per-user provisioning copies this tree into each home, so it must be readable
+# by every account (never shared, always copied).
+if [ -d /opt/lumos/hermes-skel ]; then
+  chmod -R a+rX /opt/lumos/hermes-skel >>"$LOG" 2>&1 || \
+    echo 'WARNING: could not make the Hermes skeleton readable' >>"$LOG"
+fi
+
+# Relative timestamps in journal and logs after a fresh flash.
+if [ -f /etc/machine-id ] && [ ! -s /etc/machine-id ]; then
+  systemd-machine-id-setup >>"$LOG" 2>&1 || true
+fi
+
+exit 0
