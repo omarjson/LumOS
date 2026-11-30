@@ -131,7 +131,8 @@ jobs:
             --serial-console \
             --test-hooks
           ls -l "$ISO_NAME" BUILD-LOG.txt
-          echo "MEASURED_ISO_BYTES=$(stat -c %s "$ISO_NAME")" | tee -a BUILD-LOG.txt
+          # BUILD-LOG.txt is written by the root build, so append as root.
+          echo "MEASURED_ISO_BYTES=$(stat -c %s "$ISO_NAME")" | sudo tee -a BUILD-LOG.txt
 
       - name: Require the LumOS layer in the image
         if: always()
