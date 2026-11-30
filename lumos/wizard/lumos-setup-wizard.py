@@ -1150,8 +1150,175 @@ class Wizard(Gtk.Window):
         return False
 
 
+# --------------------------------------------------------------- selftest ---
+# CI-only entry point: renders each of the ten screens for real, captures it to
+# a PNG and checks the page title, so a screen that fails to build (the wizard
+# falls back to "This step could not be shown") or renders blank fails the test
+# instead of passing silently. Driven inside the built image under Xvfb by
+# lumos-configs/systemd/lumos-selftest.service (Section 12, step 7).
+
+SCREEN_TITLES = [
+    "Welcome to LumOS",
+    "Wi-Fi and updates",
+    "Profiles",
+    "Hermes brain",
+    "Connect Buddy to your phone",
+    "Pick your brain",
+    "Skills",
+    "Playful and appearance",
+    "Backup and privacy",
+    "Ready to finish",
+]
+
+
+def selftest_say(report, line):
+    """Record a marker in the report file, on stdout and on the serial console."""
+    print(line, flush=True)
+    try:
+        with open(report, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+    try:
+        with open("/dev/console", "w", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+
+
+def pump(seconds):
+    """Run the GTK main loop for a bounded time (no user, no Gtk.main())."""
+    end = time.time() + seconds
+    while time.time() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.02)
+
+
+def first_label_text(widget):
+    """The first non-empty label in a widget tree; the page title comes first."""
+    if isinstance(widget, Gtk.Label):
+        text = widget.get_text()
+        if text:
+            return text
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            text = first_label_text(child)
+            if text:
+                return text
+    return ""
+
+
+def capture_screen(window, path):
+    window.queue_draw()
+    pump(0.4)
+    gdk_window = window.get_window()
+    if gdk_window is None:
+        return 0
+    width, height = gdk_window.get_width(), gdk_window.get_height()
+    if width <= 0 or height <= 0:
+        return 0
+    pixbuf = Gdk.pixbuf_get_from_window(gdk_window, 0, 0, width, height)
+    if pixbuf is None:
+        return 0
+    pixbuf.savev(path, "png", [], [])
+    return os.path.getsize(path)
+
+
+def selftest(outdir, until=None, expect=None):
+    os.makedirs(outdir, exist_ok=True)
+    report = os.path.join(outdir, "selftest-report.txt")
+    failures = 0
+
+    window = Wizard(autostart=False)
+    window.move(0, 0)
+    window.show_all()
+    pump(1.5)
+
+    start = int(window.state.get("screen") or 0)
+    selftest_say(report, "WIZARD_SELFTEST_START=%d" % start)
+    if window.get_window() is None:
+        selftest_say(report, "WIZARD_SELFTEST_WINDOW=missing")
+        return 1
+    selftest_say(report, "WIZARD_SELFTEST_WINDOW=ok %dx%d" % (
+        window.get_window().get_width(), window.get_window().get_height()))
+
+    # The whole point of the reboot between the two phases: the wizard must pick
+    # up at the screen it saved, not start over.
+    if expect is not None:
+        if start == expect:
+            selftest_say(report, "WIZARD_SELFTEST_RESUME=ok from=%d" % start)
+        else:
+            failures += 1
+            selftest_say(report, "WIZARD_SELFTEST_RESUME=failed expected=%d got=%d" % (expect, start))
+
+    captured = []
+    while True:
+        index = int(window.state["screen"])
+        path = os.path.join(outdir, "wizard-screen-%02d.png" % index)
+        pump(0.6)
+        size = capture_screen(window, path)
+        title = first_label_text(window.scroll.get_child())
+        step = window.step_label.get_text()
+        expected = SCREEN_TITLES[index] if index < len(SCREEN_TITLES) else "?"
+        expected_step = "Step %d of %d" % (index, window.screens - 1)
+        ok = size > 5000 and title == expected and step == expected_step
+        if not ok:
+            failures += 1
+        selftest_say(
+            report,
+            "WIZARD_SELFTEST_SCREEN=%d step=%r title=%r png_bytes=%d ok=%s"
+            % (index, step, title, size, "yes" if ok else "no"),
+        )
+        captured.append(index)
+        if until is not None and index >= until:
+            break
+        if index >= window.screens - 1:
+            break
+        window.collect()
+        window.show_screen(index + 1)
+        pump(1.2)
+
+    # Leave the saved state on the next unfinished screen so a restart resumes
+    # there; show_screen() is what persists state["screen"].
+    last = int(window.state["screen"])
+    if last < window.screens - 1:
+        window.collect()
+        window.show_screen(last + 1)
+        pump(0.5)
+
+    selftest_say(report, "WIZARD_SELFTEST_CAPTURED=%s"
+                 % ",".join(str(index) for index in captured))
+    selftest_say(report, "WIZARD_SELFTEST_COUNT=%d" % len(captured))
+    selftest_say(report, "WIZARD_SELFTEST_NEXT=%d" % int(window.state["screen"]))
+    selftest_say(report, "WIZARD_SELFTEST_RESULT=%s" % ("ok" if failures == 0 else "failed"))
+
+    window.hide()
+    pump(0.3)
+    return 0 if failures == 0 else 1
+
+
 def main():
-    autostart = "--autostart" in sys.argv[1:]
+    args = sys.argv[1:]
+    if "--selftest" in args:
+        outdir = "/tmp/lumos-wizard-selftest"
+        if args.index("--selftest") + 1 < len(args):
+            outdir = args[args.index("--selftest") + 1]
+        until = expect = None
+        for flag, name in (("--selftest-until", "until"), ("--selftest-expect", "expect")):
+            if flag in args and args.index(flag) + 1 < len(args):
+                try:
+                    value = int(args[args.index(flag) + 1])
+                except ValueError:
+                    value = None
+                if name == "until":
+                    until = value
+                else:
+                    expect = value
+        log("selftest start (outdir=%s until=%s expect=%s)" % (outdir, until, expect))
+        return selftest(outdir, until, expect)
+
+    autostart = "--autostart" in args
     try:
         state = load_state()
     except Exception as exc:

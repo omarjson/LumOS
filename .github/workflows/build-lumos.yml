@@ -128,17 +128,20 @@ jobs:
           sudo --preserve-env=LUMOS_MODEL bash scripts/build-lumos.sh \
             --base base.iso \
             --output "$ISO_NAME" \
-            --serial-console
+            --serial-console \
+            --test-hooks
           ls -l "$ISO_NAME" BUILD-LOG.txt
+          echo "MEASURED_ISO_BYTES=$(stat -c %s "$ISO_NAME")" | tee -a BUILD-LOG.txt
 
       - name: Require the LumOS layer in the image
         if: always()
         run: |
           set -euo pipefail
-          grep -E '^(WIZARD_AUTOSTART|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SIZE|new squashfs layer)' \
+          grep -E '^(WIZARD_AUTOSTART|WIZARD_SELFTEST_UNIT|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|HERMES_BROWSER|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SLIM|SIZE|MEASURED_ISO_BYTES|new squashfs layer)' \
             BUILD-LOG.txt || true
           for marker in WIZARD_AUTOSTART=enabled LUMOS_WIZARD_SCRIPT=ok \
-                        LUMOS_SKILLS=35 LUMOS_WALLPAPERS=6; do
+                        LUMOS_SKILLS=35 LUMOS_WALLPAPERS=6 \
+                        WIZARD_SELFTEST_UNIT=enabled; do
             if ! grep -q "$marker" BUILD-LOG.txt 2>/dev/null; then
               echo "::error::$marker is missing from BUILD-LOG.txt: the lumos/ layer did not reach the image."
               exit 1
@@ -225,14 +228,127 @@ jobs:
             echo "::warning::no lightdm line found under TCG within the timeout; not failing the build."
           fi
 
-          # The wizard check is asserted on the enabled unit, not on a screenshot:
-          # a serial log cannot show that a GTK window appeared.
+          # The unit being enabled is only half of Section 11: the screens
+          # themselves are exercised by the next step, in a second guest.
           if grep -q 'WIZARD_AUTOSTART=enabled' BUILD-LOG.txt; then
             echo "PASS: setup wizard autostart unit enabled in the image"
           else
             echo "::error::the setup wizard is not enabled in the image (Section 11 requires it)."
             exit 1
           fi
+
+      # --- Section 12, step 7 (graphical): the ten wizard screens -----------
+      # Boots the image a second time with lumos.selftest=1 and a scratch ext4
+      # disk. Inside the guest, lumos-selftest.service starts a private Xvfb and
+      # walks the real wizard: five screens, then a real reboot, then the
+      # remaining five from the state the wizard saved. Each screen is captured
+      # to a PNG and its title/step label is checked, so a screen that fails to
+      # build or renders blank fails the build.
+      - name: QEMU Setup Wizard test (10 screens, screenshots, resume after reboot)
+        run: |
+          set -euo pipefail
+
+          DISK_IMG=$PWD/wizard-selftest.img
+          SERIAL_LOG=qemu-wizard-serial.log
+          MOUNT_POINT=$PWD/wizard-selftest
+          rm -rf "$MOUNT_POINT" "$DISK_IMG" "$SERIAL_LOG"
+          mkdir -p "$MOUNT_POINT"
+          : > "$SERIAL_LOG"
+          truncate -s 512M "$DISK_IMG"
+          mkfs.ext4 -q -F -L lumos-selftest "$DISK_IMG"
+
+          ACCEL=(-accel kvm -cpu host)
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::warning::/dev/kvm is not usable; the wizard test runs under TCG and is slow."
+            ACCEL=(-accel tcg -cpu max)
+          fi
+
+          qemu-system-x86_64 \
+            -m 3072 -smp 2 "${ACCEL[@]}" \
+            -kernel work/iso/casper/vmlinuz \
+            -initrd work/iso/casper/initrd \
+            -append "console=ttyS0,115200n8 systemd.show_status=1 lumos.selftest=1 ---" \
+            -drive file="$ISO_NAME",media=cdrom,readonly=on \
+            -drive file="$DISK_IMG",if=virtio,format=raw,cache=writeback \
+            -display none -vga std -monitor none \
+            -serial "file:$SERIAL_LOG" >qemu-wizard.out 2>&1 &
+          qemu_pid=$!
+
+          done_marker=0
+          # Two full live boots under KVM take ~4-8 min; TCG needs much longer.
+          for _ in $(seq 1 300); do
+            if grep -q 'WIZARD_SELFTEST_DONE=ok' "$SERIAL_LOG" 2>/dev/null; then
+              done_marker=1; break
+            fi
+            if grep -qE 'WIZARD_SELFTEST_DISK=missing|WIZARD_SELFTEST_XVFB=failed' "$SERIAL_LOG" 2>/dev/null; then
+              break
+            fi
+            kill -0 "$qemu_pid" 2>/dev/null || break
+            sleep 10
+          done
+          kill "$qemu_pid" 2>/dev/null || true
+          wait "$qemu_pid" 2>/dev/null || true
+
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$SERIAL_LOG" > qemu-wizard-serial.clean.log || true
+          echo "--- wizard selftest markers ---"
+          grep 'WIZARD_SELFTEST' qemu-wizard-serial.clean.log || true
+
+          # Read the guest's disk image back: the screenshots and the report
+          # survive the reboot because they live here, not on the live overlay.
+          sudo mount -o loop "$DISK_IMG" "$MOUNT_POINT"
+          cp -a "$MOUNT_POINT/screenshots" ./
+          cp -a "$MOUNT_POINT/screenshots/selftest-report.txt" ./wizard-selftest-report.txt || true
+          cp -a "$MOUNT_POINT/home/.lumos/setup-state.json" ./wizard-final-state.json || true
+          cp -a "$MOUNT_POINT/home/.lumos/setup.log" ./wizard-setup.log || true
+          sudo umount "$MOUNT_POINT"
+
+          if [ "$done_marker" -ne 1 ]; then
+            echo "::error::the guest never finished both wizard phases (no WIZARD_SELFTEST_DONE=ok)."
+            exit 1
+          fi
+
+          REPORT=wizard-selftest-report.txt
+          [ -f "$REPORT" ] || { echo "::error::no selftest report was written by the guest."; exit 1; }
+
+          if grep -q 'WIZARD_SELFTEST_RESUME=ok from=5' "$REPORT"; then
+            echo "PASS: wizard resumed on screen 5 after the guest reboot"
+          else
+            echo "::error::the wizard did not resume where it stopped across the reboot."
+            grep 'WIZARD_SELFTEST_RESUME' "$REPORT" || true
+            exit 1
+          fi
+
+          for screen in 0 1 2 3 4 5 6 7 8 9; do
+            if ! grep -qE "^WIZARD_SELFTEST_SCREEN=$screen .* ok=yes$" "$REPORT"; then
+              echo "::error::screen $screen did not render and capture correctly."
+              grep "WIZARD_SELFTEST_SCREEN=$screen" "$REPORT" || true
+              exit 1
+            fi
+          done
+          echo "PASS: all ten Setup Wizard screens rendered, were captured and report ok"
+
+          shots=$(find screenshots -maxdepth 1 -name 'wizard-screen-*.png' | wc -l)
+          echo "screenshots: $shots"
+          if [ "$shots" -ne 10 ]; then
+            echo "::error::expected 10 wizard screenshots, found $shots."
+            exit 1
+          fi
+          echo "PASS: 10 wizard screenshots captured from the running image"
+
+      - name: Upload Setup Wizard screenshots and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumos-wizard-selftest
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            screenshots/*.png
+            wizard-selftest-report.txt
+            wizard-final-state.json
+            wizard-setup.log
+            qemu-wizard-serial.log
+            qemu-wizard-serial.clean.log
 
       # --- Section 12, step 8 ------------------------------------------------
       - name: Split ISO and write checksums, JOIN.txt

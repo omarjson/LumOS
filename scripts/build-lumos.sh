@@ -24,6 +24,11 @@
 #                      assert on the QEMU serial log (harmless on hardware)
 #   --skip-hermes      DEBUG ONLY: do not bake the Hermes skeleton
 #   --skip-ollama      DEBUG ONLY: do not bake Ollama or the local model
+#   --with-hermes-browser
+#                      also install Hermes' Playwright Chromium (~0.5 GiB).
+#                      Off by default: the image is as small as it can be.
+#   --test-hooks       install the QEMU Setup Wizard selftest unit (CI only;
+#                      inert unless the kernel command line says lumos.selftest=1)
 #   -h, --help         this text
 #
 # The debug skips exist so a broken network step can be isolated; a release
@@ -59,6 +64,11 @@ LOG_FILE="$REPO_ROOT/BUILD-LOG.txt"
 SERIAL_CONSOLE=0
 SKIP_HERMES=0
 SKIP_OLLAMA=0
+TEST_HOOKS=0
+# The biggest single size lever after the base payload: Hermes' Playwright
+# Chromium download. LumOS ships the brain, not a second browser (the image
+# already has Firefox and a system Chromium is not needed for chat/skills).
+HERMES_BROWSER=0
 
 # Package set added on top of Xubuntu (Section 12, step 6). Xfce is already the
 # desktop; never ubuntu-desktop, never gnome-shell. Ulauncher is installed
@@ -82,7 +92,7 @@ ROOTFS=""
 MOUNTS=()
 
 usage() {
-  sed -n '3,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '15,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -136,6 +146,8 @@ while [ $# -gt 0 ]; do
     --serial-console) SERIAL_CONSOLE=1; shift ;;
     --skip-hermes) SKIP_HERMES=1; shift ;;
     --skip-ollama) SKIP_OLLAMA=1; shift ;;
+    --with-hermes-browser) HERMES_BROWSER=1; shift ;;
+    --test-hooks) TEST_HOOKS=1; shift ;;
     -h|--help) usage 0 ;;
     *) printf 'Unknown option: %s\n\n' "$1" >&2; usage 1 ;;
   esac
@@ -299,6 +311,14 @@ for required in \
   [ -f "$ROOTFS/$required" ] || die "lumos/ layer is incomplete: $required is missing"
 done
 
+if [ "$TEST_HOOKS" -eq 1 ]; then
+  for required in \
+    opt/lumos/test/lumos-wizard-selftest.sh \
+    opt/lumos/configs/systemd/lumos-selftest.service ; do
+    [ -f "$ROOTFS/$required" ] || die "--test-hooks needs $required, which is missing"
+  done
+fi
+
 install -d -- "$ROOTFS/usr/local/bin" "$ROOTFS/usr/local/lib/lumos" \
               "$ROOTFS/usr/share/lumos/gtk" "$ROOTFS/usr/share/polkit-1/actions" \
               "$ROOTFS/etc/xdg/autostart" "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
@@ -348,14 +368,39 @@ log "WIZARD_AUTOSTART=enabled"
 
 printf '%s\n' "$DISK_INFO_NAME" >"$ROOTFS/etc/lumos-release"
 
+# QEMU Setup Wizard selftest. CI builds only, and inert in production: the unit
+# carries ConditionKernelCommandLine=lumos.selftest=1, so it does nothing on a
+# real boot even though it is enabled. Xvfb is a test-only dependency.
+if [ "$TEST_HOOKS" -eq 1 ]; then
+  chroot_run apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+    install --no-install-recommends xvfb \
+    || die "--test-hooks needs xvfb to drive the wizard headless"
+  install -m 0755 "$ROOTFS/opt/lumos/test/lumos-wizard-selftest.sh" \
+    "$ROOTFS/usr/local/lib/lumos/lumos-wizard-selftest"
+  install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-selftest.service" \
+    "$ROOTFS/etc/systemd/system/lumos-selftest.service"
+  chroot "$ROOTFS" systemctl --root=/ enable lumos-selftest.service >>"$LOG_FILE" 2>&1 \
+    || die "could not enable lumos-selftest.service"
+  [ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-selftest.service" ] \
+    || die "lumos-selftest.service is not linked into multi-user.target"
+  log "WIZARD_SELFTEST_UNIT=enabled"
+fi
+
 # ------------------------------------------------------------------ Hermes --
 if [ "$SKIP_HERMES" -eq 1 ]; then
   log "WARNING: --skip-hermes given; the ISO will not ship Hermes (debug build only)"
 else
+  hermes_install_flags=""
+  if [ "$HERMES_BROWSER" -eq 0 ]; then
+    hermes_install_flags="--skip-browser"
+    log "HERMES_BROWSER=skipped (installer --skip-browser; re-add later with: hermes pm install chromium)"
+  else
+    log "HERMES_BROWSER=installed (--with-hermes-browser)"
+  fi
   log "installing Hermes skeleton into $HERMES_SKEL via the official installer (Section 3)"
   if ! run chroot "$ROOTFS" env HOME=/root LANG=C.UTF-8 \
         HERMES_HOME="$HERMES_SKEL" INSTALL_DIR="$HERMES_SKEL" \
-        bash -lc 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash'; then
+        bash -lc "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- $hermes_install_flags"; then
     die "Hermes installer failed; a release ISO must ship Hermes (Section 3)"
   fi
   [ -d "$ROOTFS$HERMES_SKEL" ] || die "Hermes installer did not create $HERMES_SKEL"
@@ -372,7 +417,17 @@ else
   # explainable from the log instead of guessed at.
   find "$ROOTFS$HERMES_SKEL" -type d -name __pycache__ -prune -exec rm -rf -- {} + 2>/dev/null || true
   find "$ROOTFS$HERMES_SKEL" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
-  log "SIZE hermes-skel $(du -sh -- "$ROOTFS$HERMES_SKEL" | cut -f1) after bytecode-cache prune"
+  # Downloads, build caches and install logs are not part of the runtime and are
+  # regenerated on demand; they are pure weight in a read-only squashfs.
+  hermes_prune_before="$(du -sx --block-size=1 "$ROOTFS$HERMES_SKEL" | cut -f1)"
+  find "$ROOTFS$HERMES_SKEL" -type d \( -name .cache -o -name .pytest_cache \
+       -o -name .mypy_cache -o -name .ruff_cache -o -name .npm \
+       -o -name .yarn -o -name .pnpm-store \) -prune -exec rm -rf -- {} + 2>/dev/null || true
+  find "$ROOTFS$HERMES_SKEL" -type f \( -name '*.log' -o -name '*.log.[0-9]' \
+       -o -name '.DS_Store' \) -delete 2>/dev/null || true
+  hermes_prune_after="$(du -sx --block-size=1 "$ROOTFS$HERMES_SKEL" | cut -f1)"
+  log "SIZE hermes caches pruned $(( (hermes_prune_before - hermes_prune_after) / 1024 / 1024 )) MB"
+  log "SIZE hermes-skel $(du -sh -- "$ROOTFS$HERMES_SKEL" | cut -f1) after bytecode and cache prune"
   {
     echo "hermes skeleton breakdown (depth 1, then depth 2):"
     du -xhd1 -- "$ROOTFS$HERMES_SKEL" 2>/dev/null | sort -h | tail -12
@@ -471,8 +526,23 @@ EOF
 fi
 
 # ------------------------------------------------------------------- cleanup --
-log "cleaning apt caches, logs and installer leftovers"
+# Slim the image: this is the difference between a remaster and the smallest
+# image the payload allows. Everything removed here is documentation, cache or
+# an unneeded dependency - no binary a shipped feature needs is touched.
+log "slimming: autoremove, docs, man pages, caches"
+slim_before="$(du -sx --block-size=1 "$ROOTFS" | cut -f1)"
+chroot_run apt-get -y --purge autoremove || log "WARNING: apt autoremove reported a problem; continuing"
+# Keep every package's copyright file (Debian policy) and drop the rest of the docs.
+find "$ROOTFS/usr/share/doc" -mindepth 2 -type f ! -name copyright -delete 2>/dev/null || true
+find "$ROOTFS/usr/share/man" -mindepth 1 -type f -delete 2>/dev/null || true
+rm -rf -- "$ROOTFS/usr/share/info"/* "$ROOTFS/usr/share/gtk-doc" \
+          "$ROOTFS/var/lib/snapd/cache"/* "$ROOTFS/var/cache/fontconfig"/* \
+          "$ROOTFS/var/log"/*.log 2>/dev/null || true
+find "$ROOTFS/usr/share/doc" -mindepth 1 -type d -empty -delete 2>/dev/null || true
 chroot_run apt-get clean
+slim_after="$(du -sx --block-size=1 "$ROOTFS" | cut -f1)"
+log "SLIM reclaimed $(( (slim_before - slim_after) / 1024 / 1024 )) MB before squashfs"
+log "cleaning apt caches, logs and installer leftovers"
 rm -rf -- "$ROOTFS/var/lib/apt/lists"/* \
           "$ROOTFS/var/cache/apt/archives"/*.deb \
           "$ROOTFS/var/cache/apt/archives/partial"/* \
@@ -527,8 +597,13 @@ if [ "$SQUASHFS" = "$ISO_TREE/casper/minimal.squashfs" ]; then
     || log "WARNING: could not regenerate casper/minimal.manifest"
 fi
 
-log "repacking squashfs with xz"
-run mksquashfs "$ROOTFS" "$SQUASHFS" -noappend -comp xz -b 1M -processors "$(nproc)"
+# x86 BCJ preprocessing makes the xz filter see real instruction streams, which
+# is most of the payload; a 1 MiB dictionary matches the 1 MiB block size so
+# every block compresses against its full window. -no-exports drops the NFS
+# export table nothing in the image uses.
+log "repacking squashfs with xz -Xbcj x86 -Xdict-size 100% (smallest, slowest)"
+run mksquashfs "$ROOTFS" "$SQUASHFS" -noappend -comp xz -b 1M -Xbcj x86 \
+  -Xdict-size 100% -no-exports -processors "$(nproc)"
 log "new squashfs layer $(basename -- "$SQUASHFS"): $(stat -c %s -- "$SQUASHFS") bytes (base was ${SQUASHFS_BASE_BYTES:-unknown} bytes)"
 
 log "regenerating md5sum.txt"
@@ -612,6 +687,8 @@ rm -rf -- "$ROOTFS"
   echo "volume ID: $VOLID"
   echo "hermes skeleton: $([ "$SKIP_HERMES" -eq 1 ] && echo 'SKIPPED (debug)' || echo "$HERMES_SKEL")"
   echo "local model: $([ "$SKIP_OLLAMA" -eq 1 ] && echo 'SKIPPED (debug)' || echo "$OLLAMA_MODEL")"
+  echo "hermes browser: $([ "$HERMES_BROWSER" -eq 1 ] && echo 'installed' || echo 'skipped (--skip-browser)')"
+  echo "test hooks: $TEST_HOOKS"
   echo "serial console: $SERIAL_CONSOLE"
   echo "sha256: $(cut -d' ' -f1 "$OUTPUT_ISO.sha256")"
 } >>"$LOG_FILE"

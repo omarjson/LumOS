@@ -26,6 +26,8 @@ shipping empty placeholders.
 | `lumos/wizard/lumos-provision-user` | creates a Guardian/Learner account and its own Hermes home | `/usr/local/lib/lumos/lumos-provision-user` |
 | `lumos/configs/systemd/lumos-setup-wizard.service` | first-boot unit, enabled in `multi-user.target` | `/etc/systemd/system/` |
 | `lumos/configs/xdg/autostart/lumos-setup-wizard.desktop` | launches the wizard in the Xfce session | `/etc/xdg/autostart/` |
+| `lumos/test/lumos-wizard-selftest.sh` | CI-only guest harness that drives the ten screens under Xvfb (`--test-hooks` builds only) | `/usr/local/lib/lumos/lumos-wizard-selftest` |
+| `lumos/configs/systemd/lumos-selftest.service` | CI-only selftest unit, inert without `lumos.selftest=1` on the kernel command line | `/etc/systemd/system/` |
 | `lumos/configs/polkit/org.lumos.provision.policy` | lets the wizard create accounts through pkexec | `/usr/share/polkit-1/actions/` |
 | `lumos/skills/lumos/*/SKILL.md` | 35 Hermes skills, one per Section 8 module | `/opt/lumos/skills/lumos/`, then each user's `~/.hermes/skills/lumos/` |
 | `lumos/configs/skills.json` | the toggle list and RAM estimates the wizard shows | `/opt/lumos/configs/` |
@@ -67,16 +69,20 @@ The nine steps below are Section 12, in order.
    archive tried first)
    with `--no-install-recommends` (and refuse to continue if `ubuntu-desktop`
    or `gnome-shell` appears; `xfce4-polkit` is installed best-effort so the
-   wizard can authenticate pkexec), copy `lumos/` to `/opt/lumos/` and install
+   wizard can authenticate pkexec; with `--test-hooks`, `xvfb` joins the set),
+   copy `lumos/` to `/opt/lumos/` and install
    the wizard, its unit, its autostart entry, the polkit action and the six
    wallpapers, install the Hermes
-   skeleton with `HERMES_HOME=INSTALL_DIR=/opt/lumos/hermes-skel` and verify
+   skeleton with `HERMES_HOME=INSTALL_DIR=/opt/lumos/hermes-skel` and
+   `--skip-browser` (see Size), verify
    `hermes --help`/`hermes doctor`, install Ollama, pull
    `hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` into
    `/usr/share/ollama/.ollama/models`, set a 30 s keep-alive, delete Ollama's
    CUDA/ROCm/oneAPI runners if the tarball ships them (Section 4 is CPU-only),
-   clean apt, repack
-   with `mksquashfs -comp xz`, rewrite `md5sum.txt`, and rebuild with a
+   then slim (apt autoremove, docs sans copyright, man pages, snapd/fontconfig
+   caches), clean apt, repack
+   with `mksquashfs -comp xz -Xbcj x86 -Xdict-size 100% -no-exports`, rewrite
+   `md5sum.txt`, and rebuild with a
    `-isohybrid` volume ID `LumOS-v1-FULL`. Older bases (isolinux or
    `boot/grub/efi.img` in the tree) are rebuilt with    `xorriso -as mkisofs`;
    Xubuntu 24.04.3 keeps its boot images outside the ISO filesystem (a hidden
@@ -103,6 +109,9 @@ The nine steps below are Section 12, in order.
    cannot be asserted from serial). ANSI codes are stripped before matching.
    The serial log is uploaded on success *and* failure. Real UEFI firmware
    handoff is not exercised by CI.
+
+   A second step then boots the image again for the **Setup Wizard test**, so
+   the wizard is exercised and not merely "the unit is enabled". See below.
 8. **Split** - `SHA256SUMS` for the whole ISO, `split -b 1900M -d
    --numeric-suffixes=1 -a 2`, a per-part size guard against the 2 GiB limit,
    and `JOIN.txt` with the join command, hashes and flashing note. Parts,
@@ -110,6 +119,63 @@ The nine steps below are Section 12, in order.
 9. **Release** - on a `v1.0` tag or a published release, `gh release` gets the
    parts plus `SHA256SUMS` and `JOIN.txt`. The whole ISO is never attached: it
    is over GitHub's 2 GiB per-file limit.
+
+## The Setup Wizard test
+
+Section 11 is ten GTK screens, and until now CI could only assert that the
+autostart unit was enabled. The wizard test boots the built image a second time
+with `lumos.selftest=1` on the kernel command line and a scratch 512 MiB ext4
+disk attached as `/dev/vda` (label `lumos-selftest`).
+
+Inside the guest, `lumos-selftest.service` (installed only with `--test-hooks`,
+and gated on that kernel argument so it is inert on a real boot) starts a
+private Xvfb display at `:77` and runs the real
+`/usr/local/bin/lumos-setup-wizard` in `--selftest` mode:
+
+1. **Phase 1** renders screens 0-4, captures each to a PNG, checks the page
+title and the `Step N of 9` label against the expected screen, saves state and
+leaves the wizard on screen 5, then reboots the guest.
+2. **Phase 2** runs after a real reboot. It asserts the wizard resumed on screen
+5 (not screen 0), then renders and captures screens 5-9.
+
+The screenshots and `selftest-report.txt` live on the attached disk, so they
+survive the reboot; the CI job mounts the disk image afterwards, asserts
+`WIZARD_SELFTEST_RESUME=ok from=5` and that all ten screens reported `ok=yes`,
+and uploads the PNGs as the **lumos-wizard-selftest** artifact. A screen that
+fails to build (the wizard would show "This step could not be shown") or that
+renders blank fails the build. This exercises the real wizard binary and the
+real assets (skills manifest, wallpapers, CSS) from the built squashfs. It does
+not log in to a desktop session, so it does not test the XDG autostart path
+itself - that stays covered by the enabled-unit assertion in the smoke test.
+
+## Size
+
+This image is as small as the pinned base and the mandatory payload allow:
+
+| Layer | Roughly |
+| --- | --- |
+| untouched Xubuntu 24.04.3 payload (both live layers stay in place) | 3.5 GiB |
+| Hermes runtime (uv, Python, Node, ffmpeg) | ~2.5 GiB |
+| Qwen 3.5 0.8B Q4_K_M model cache | 0.7 GiB |
+| LumOS layer (wizard, 35 skills, wallpapers, CSS) | < 1 MiB |
+
+Size levers that are on by default:
+
+* Hermes is installed with `--skip-browser`, which drops its Playwright
+  Chromium download (several hundred MiB). It is remembered by the installer, so
+  `hermes update` will not bring it back; a user who wants it runs
+  `hermes pm install chromium`. `--with-hermes-browser` restores the old
+  behaviour.
+* Hermes bytecode caches, package-manager caches and install logs are pruned at
+  build time.
+* apt autoremove, docs (copyright kept), man pages and caches are stripped
+  before the squashfs is written.
+* `mksquashfs -comp xz -Xbcj x86 -Xdict-size 100% -no-exports`: x86 branch
+  filtering plus a full 1 MiB dictionary on top of the 1 MiB block size.
+
+The absolute floor is not ~2 GB: the base ISO itself is 4.0 GiB of Xubuntu, and
+Section 2 pins it. A ~2 GB image would need a different base and a spec change,
+not a build flag.
 
 ## Triggering a build
 
@@ -129,6 +195,8 @@ xz repack and the Qt/Ollama steps dominate. One build runs per ref at a time.
    and `BUILD-LOG.txt`.
 3. Download **qemu-test-log** if you want to see the serial console from the
    smoke test.
+4. Download **lumos-wizard-selftest** for the ten wizard screenshots and the
+   selftest report.
 
 Artifacts expire after 14 days. Release assets from a `v1.0` tag do not.
 

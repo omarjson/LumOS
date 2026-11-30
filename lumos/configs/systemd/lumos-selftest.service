@@ -1,0 +1,18 @@
+[Unit]
+Description=LumOS Setup Wizard selftest (CI builds only)
+Documentation=https://github.com/omarjson/LumOS
+# Inert in production: the build installs this unit only with --test-hooks, and
+# even then it runs only when the kernel command line asks for it.
+ConditionKernelCommandLine=lumos.selftest=1
+After=local-fs.target systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=1200
+ExecStart=/usr/local/lib/lumos/lumos-wizard-selftest
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
