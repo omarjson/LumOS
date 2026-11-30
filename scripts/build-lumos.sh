@@ -340,7 +340,9 @@ install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-setup-wizard.service" \
   "$ROOTFS/etc/systemd/system/lumos-setup-wizard.service"
 chroot "$ROOTFS" systemctl --root=/ enable lumos-setup-wizard.service >>"$LOG_FILE" 2>&1 \
   || die "could not enable lumos-setup-wizard.service"
-[ -e "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-setup-wizard.service" ] \
+# -L, not -e: the unit symlink points at an absolute /etc path, which -e would
+# resolve against the build host instead of the image.
+[ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-setup-wizard.service" ] \
   || die "lumos-setup-wizard.service is not linked into multi-user.target"
 log "WIZARD_AUTOSTART=enabled"
 
