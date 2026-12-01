@@ -4,6 +4,11 @@ name: Build LumOS v1 ISO
 on:
   push:
     branches: [main]
+    # Documentation and screenshots do not change the image, so they must not
+    # cost a full rebuild.
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
   workflow_dispatch:
   release:
     types: [published]

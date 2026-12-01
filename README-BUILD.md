@@ -203,14 +203,25 @@ This image is as small as the pinned base and the mandatory payload allow:
 
 | Layer | Roughly |
 | --- | --- |
-| untouched Xubuntu 24.04.3 payload (both live layers stay in place) | 3.5 GiB |
+| Xubuntu 24.04.3 payload (the install base this build rewrites) | ~550 MiB compressed in the ISO |
 | Hermes runtime (downloaded on first run, not in the image) | 0 GiB in the ISO |
 | Ollama runtime and weights (downloaded on first run) | 0 GiB in the ISO |
 | LumOS layer (wizard, installer helper, 35 skills, wallpapers, CSS) | ~1 MiB |
 
-The image is now close to the pinned base's own size: the largest line item left
-is Xubuntu, which Section 2 pins and Section 13 requires to stay an updatable
-Xubuntu LTS. The agent, the runtime and the weights left the ISO because they are
+Measured, not estimated - run `46760843415`:
+
+| | |
+| --- | --- |
+| ISO | **4,212,119,552 bytes** (3.92 GiB) |
+| remastered `casper/minimal.squashfs` | 576,192,512 bytes (550 MiB) |
+| before the agent left the image | 6,724,503,552 bytes (6.26 GiB) |
+| the first full build | 7,682,344,960 bytes (7.15 GiB) |
+| saved | **2,512,384,000 bytes (2.34 GiB, -37%)** against the previous image |
+
+The image is now close to the pinned base's own size (the Xubuntu ISO is
+4,312,426,496 bytes, and our layer is smaller than the install base it replaces):
+the largest line item left is Xubuntu, which Section 2 pins and Section 13
+requires to stay an updatable Xubuntu LTS. The agent, the runtime and the weights left the ISO because they are
 exactly the parts that change every week; the build only has to run when the OS
 or this layer changes.
 

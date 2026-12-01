@@ -873,6 +873,7 @@ class Wizard(Gtk.Window):
         self.widgets["internet_label"] = self.internet_label
         test = Gtk.Button(label="Test internet")
         test.get_style_context().add_class("lumos-secondary")
+        test.set_halign(Gtk.Align.START)
         test.connect("clicked", lambda *_: self.test_internet())
         self.card(self.internet_label, test, title="Connection")
 
@@ -956,6 +957,7 @@ class Wizard(Gtk.Window):
             self.add_learner_row({})
         add = Gtk.Button(label="Add another Learner")
         add.get_style_context().add_class("lumos-secondary")
+        add.set_halign(Gtk.Align.START)
         add.connect("clicked", lambda *_: self.add_learner_row({}))
         self.page_box.pack_start(add, False, False, 0)
         return page
@@ -1249,6 +1251,7 @@ class Wizard(Gtk.Window):
         self.card(rows, title="Platforms")
         skip = Gtk.Button(label="Skip linking, keep the gateway installed")
         skip.get_style_context().add_class("lumos-ghost")
+        skip.set_halign(Gtk.Align.START)
         skip.connect("clicked", lambda *_: self.skip())
         self.page_box.pack_start(skip, False, False, 0)
         return page
@@ -1465,6 +1468,7 @@ class Wizard(Gtk.Window):
         self.ram_label = Gtk.Label(label="", xalign=0)
         recommended = Gtk.Button(label="Use recommended")
         recommended.get_style_context().add_class("lumos-secondary")
+        recommended.set_halign(Gtk.Align.START)
         recommended.connect("clicked", lambda *_: self.use_recommended())
         self.card(self.ram_label, recommended, title="Estimated idle RAM")
         self.update_ram()
@@ -1509,6 +1513,7 @@ class Wizard(Gtk.Window):
         grid = Gtk.Grid()
         grid.set_column_spacing(10)
         grid.set_row_spacing(10)
+        grid.set_column_homogeneous(True)
         self.wallpaper_widgets = []
         group = None
         for position, path in enumerate(wallpapers):
@@ -1517,6 +1522,10 @@ class Wizard(Gtk.Window):
             if group is None:
                 group = button
             button.get_style_context().add_class("lumos-tile")
+            # The tile itself is the selection: a radio ring next to a thumbnail
+            # reads like a form control, not like a wallpaper picker.
+            button.set_mode(False)
+            button.set_hexpand(True)
             button.set_active(self.state["wallpaper"] == path or
                               (not self.state["wallpaper"] and
                                name.startswith("lumos-dark-glass-waves")))
