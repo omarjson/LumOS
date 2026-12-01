@@ -12,6 +12,9 @@
 # on screen 5 (rather than starting over) and walks screens 5-9. The state and
 # the screenshots live on the attached disk, so they really do survive the
 # reboot, and the CI job reads them back from the disk image afterwards.
+#
+# Phase 2 then runs lumos-install-hermes against the local fixture, because the
+# image ships no agent: the install happens on first run, not at build time.
 set -eu
 
 LABEL=lumos-selftest
@@ -86,6 +89,32 @@ fi
 say "WIZARD_SELFTEST_PHASE=2"
 python3 "$WIZARD" --selftest "$SHARE/screenshots" --selftest-until 9 --selftest-expect 5 \
   || say "WIZARD_SELFTEST_PHASE2_RC=failed"
+
+# The finished image ships no Hermes: the agent is installed on first run by
+# lumos-install-hermes. The guest has no network, so the path is proven against
+# the local fixture the build installs with --test-hooks (download -> hash ->
+# run -> verify -> record). A real download is the only part CI cannot cover.
+if [ -x /usr/local/lib/lumos/lumos-install-hermes ] && [ -r /etc/lumos/install.conf ]; then
+  say "WIZARD_SELFTEST_INSTALLER=start"
+  rm -rf /opt/lumos/hermes-skel
+  if /usr/local/lib/lumos/lumos-install-hermes --component hermes \
+       >>"$SHARE/installer.log" 2>&1 \
+     && [ -x /opt/lumos/hermes-skel/bin/hermes ] \
+     && /opt/lumos/hermes-skel/bin/hermes --version | grep -q hermes-fixture \
+     && grep -q '"phase":"done"' /var/lib/lumos/install.status \
+     && grep -q '"installer_sha256": "[0-9a-f]' /var/lib/lumos/install.json; then
+    say "WIZARD_SELFTEST_INSTALLER=ok"
+  else
+    say "WIZARD_SELFTEST_INSTALLER=failed"
+    tail -40 /var/lib/lumos/install.log >"$SHARE/installer.log" 2>/dev/null || true
+  fi
+  cp -a /var/lib/lumos/install.status "$SHARE/installer-status.json" 2>/dev/null || true
+  cp -a /var/lib/lumos/install.json "$SHARE/install.json" 2>/dev/null || true
+  # Leave the image as it shipped: the screenshots were already taken.
+  rm -rf /opt/lumos/hermes-skel
+else
+  say "WIZARD_SELFTEST_INSTALLER=missing"
+fi
 kill "$xvfb_pid" 2>/dev/null || true
 sync
 : >"$SHARE/selftest-done"

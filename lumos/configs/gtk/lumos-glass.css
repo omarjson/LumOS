@@ -1,74 +1,391 @@
-/* LumOS glass surface (Section 7): light, quiet, readable at 1024x600. */
+/* LumOS Setup Wizard - glass surface (Section 7).
+ *
+ * GTK 3 has no blur filter and no CSS variables, so the "glass" is built from
+ * four layers the wizard stacks with GtkOverlay:
+ *   1. .lumos-backdrop  a blurred wallpaper (downscaled, then scaled back up)
+ *   2. .lumos-wash      a translucent gradient that keeps text readable
+ *   3. .lumos-card      translucent white cards with a real drop shadow
+ *   4. the widgets      restyled nodes: entries, combos, switches, progress
+ * Alpha inside one window blends without a compositor, so this renders the
+ * same on Xfce with or without compositing (and under Xvfb in CI).
+ *
+ * Dark mode is the same sheet with .lumos-dark on the window, which the wizard
+ * adds when the saved theme is Dark.
+ */
+
+/* ------------------------------------------------------------- window ---- */
 
 .lumos-window {
-  background-image: linear-gradient(160deg, #eef3fb 0%, #dfe7f4 55%, #e9eef8 100%);
-  color: #1c2430;
+  background-color: #eef3fb;
+  color: #14202f;
 }
 
+.lumos-backdrop {
+  background-color: #e6eefa;
+}
+
+.lumos-wash {
+  background-image: linear-gradient(180deg,
+    rgba(240, 245, 253, 0.90) 0%,
+    rgba(233, 241, 251, 0.93) 45%,
+    rgba(238, 243, 252, 0.96) 100%);
+}
+
+.lumos-dark .lumos-window,
+.lumos-dark.lumos-window {
+  background-color: #0d1420;
+  color: #e9eef7;
+}
+
+.lumos-dark .lumos-wash {
+  background-image: linear-gradient(180deg,
+    rgba(10, 16, 26, 0.88) 0%,
+    rgba(14, 22, 35, 0.92) 45%,
+    rgba(11, 17, 27, 0.96) 100%);
+}
+
+/* ------------------------------------------------------------- header ---- */
+
 .lumos-header {
-  background-color: rgba(255, 255, 255, 0.55);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.75);
-  padding: 14px 22px;
+  background-color: rgba(255, 255, 255, 0.72);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.9);
+  padding: 14px 24px 10px 24px;
+}
+
+.lumos-dark .lumos-header {
+  background-color: rgba(20, 28, 42, 0.72);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.lumos-brand-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: #0f1a2a;
+}
+
+.lumos-brand-sub {
+  font-size: 12px;
+  color: rgba(26, 40, 60, 0.60);
+}
+
+.lumos-dark .lumos-brand-title { color: #f2f6fd; }
+.lumos-dark .lumos-brand-sub { color: rgba(226, 235, 248, 0.62); }
+
+.lumos-step {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(26, 40, 60, 0.55);
+}
+
+.lumos-dark .lumos-step { color: rgba(226, 235, 248, 0.55); }
+
+.lumos-dot {
+  border-radius: 999px;
+  background-color: rgba(24, 44, 72, 0.16);
+}
+
+.lumos-dark .lumos-dot { background-color: rgba(226, 235, 248, 0.20); }
+
+.lumos-dot.done { background-color: rgba(47, 111, 224, 0.45); }
+
+.lumos-dot.active {
+  background-image: linear-gradient(90deg, #6aa4ff, #2f6fe0);
+}
+
+/* ------------------------------------------------------------- content --- */
+
+.lumos-page {
+  padding: 22px 26px 26px 26px;
 }
 
 .lumos-title {
-  font-size: 20px;
+  font-size: 26px;
   font-weight: 700;
-  color: #16202c;
+  color: #0c1626;
 }
 
-.lumos-subtitle {
+.lumos-dark .lumos-title { color: #f4f8ff; }
+
+.lumos-lede {
   font-size: 13px;
-  color: #4a5768;
+  color: rgba(22, 34, 52, 0.72);
 }
+
+.lumos-dark .lumos-lede { color: rgba(224, 233, 246, 0.70); }
 
 .lumos-card {
-  background-color: rgba(255, 255, 255, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.85);
+  background-color: rgba(255, 255, 255, 0.80);
+  border: 1px solid rgba(255, 255, 255, 0.95);
   border-radius: 16px;
-  padding: 16px 18px;
-  box-shadow: 0 1px 2px rgba(22, 32, 44, 0.06);
+  padding: 14px 16px;
+  box-shadow: 0 10px 28px rgba(18, 32, 56, 0.10);
+  margin: 2px 4px 8px 4px;
 }
 
-.lumos-nav {
-  background-color: rgba(255, 255, 255, 0.7);
-  border-top: 1px solid rgba(255, 255, 255, 0.8);
-  padding: 10px 18px;
+.lumos-dark .lumos-card {
+  background-color: rgba(28, 38, 55, 0.78);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
 }
 
-.lumos-nav button {
+.lumos-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  color: rgba(30, 48, 74, 0.55);
+}
+
+.lumos-dark .lumos-eyebrow { color: rgba(224, 233, 246, 0.60); }
+
+.lumos-card-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #14202f;
+}
+
+.lumos-dark .lumos-card-title { color: #eef4fd; }
+
+.lumos-footnote {
+  font-size: 11px;
+  color: rgba(24, 38, 58, 0.55);
+}
+
+.lumos-dark .lumos-footnote { color: rgba(224, 233, 246, 0.55); }
+
+.lumos-hero {
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.86) 0%, rgba(232, 240, 253, 0.72) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  border-radius: 20px;
+  padding: 20px 22px;
+  box-shadow: 0 14px 36px rgba(20, 40, 80, 0.12);
+  margin: 2px 4px 10px 4px;
+}
+
+.lumos-dark .lumos-hero {
+  background-image: linear-gradient(135deg, rgba(36, 48, 68, 0.86) 0%, rgba(22, 31, 46, 0.78) 100%);
+  border-color: rgba(255, 255, 255, 0.10);
+}
+
+.lumos-pill {
   border-radius: 999px;
-  padding: 6px 20px;
+  padding: 3px 11px;
+  background-color: rgba(76, 141, 255, 0.14);
+  color: #23508f;
+  font-size: 11px;
+  font-weight: 600;
 }
 
-.lumos-nav button.suggested-action {
-  background-image: linear-gradient(180deg, #4c8dff, #2f6fe0);
-  color: #ffffff;
+.lumos-dark .lumos-pill {
+  background-color: rgba(106, 164, 255, 0.20);
+  color: #bcd6ff;
+}
+
+.lumos-ok { color: #1d7a45; font-weight: 600; }
+.lumos-warn { color: #96660a; font-weight: 600; }
+.lumos-bad { color: #a33232; font-weight: 600; }
+
+.lumos-dark .lumos-ok { color: #6fd39b; }
+.lumos-dark .lumos-warn { color: #e2b45a; }
+.lumos-dark .lumos-bad { color: #ff9c9c; }
+
+/* ------------------------------------------------------------- controls -- */
+
+entry {
+  background-color: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(24, 42, 66, 0.14);
+  border-radius: 10px;
+  padding: 7px 10px;
+  box-shadow: none;
+}
+
+entry:focus {
+  border-color: #2f6fe0;
+  box-shadow: 0 0 0 3px rgba(47, 111, 224, 0.18);
+}
+
+.lumos-dark entry {
+  background-color: rgba(14, 22, 34, 0.85);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #eef4fd;
+}
+
+combobox button {
+  background-image: none;
+  background-color: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(24, 42, 66, 0.14);
+  border-radius: 10px;
+  padding: 6px 12px;
+  box-shadow: none;
+}
+
+combobox button:hover { border-color: rgba(47, 111, 224, 0.55); }
+
+.lumos-dark combobox button {
+  background-color: rgba(14, 22, 34, 0.85);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #eef4fd;
+}
+
+switch {
+  background-color: rgba(20, 32, 50, 0.18);
+  border-radius: 999px;
   border: none;
 }
 
-.lumos-nav button:disabled {
-  opacity: 0.45;
-}
+switch:checked { background-image: linear-gradient(90deg, #6aa4ff, #2f6fe0); }
 
-.lumos-chip {
+switch slider {
+  background-color: #ffffff;
   border-radius: 999px;
-  padding: 2px 10px;
-  background-color: rgba(76, 141, 255, 0.14);
-  color: #23508f;
-  font-size: 12px;
+  border: none;
+  box-shadow: 0 1px 3px rgba(10, 20, 40, 0.30);
 }
 
-.lumos-ok { color: #1f7a45; }
-.lumos-warn { color: #9a6b00; }
-.lumos-bad { color: #a33232; }
+.lumos-dark switch { background-color: rgba(226, 235, 248, 0.22); }
 
 progressbar trough {
-  background-color: rgba(22, 32, 44, 0.08);
+  background-color: rgba(20, 32, 50, 0.10);
   border-radius: 999px;
+  border: none;
+  min-height: 7px;
 }
 
 progressbar progress {
-  background-image: linear-gradient(90deg, #6aa4ff, #2f6fe0);
+  background-image: linear-gradient(90deg, #7db4ff, #2f6fe0);
   border-radius: 999px;
+  border: none;
+  min-height: 7px;
 }
+
+.lumos-dark progressbar trough { background-color: rgba(226, 235, 248, 0.16); }
+
+button {
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+button.lumos-primary {
+  background-image: linear-gradient(180deg, #5b9bff, #2f6fe0);
+  color: #ffffff;
+  border: none;
+  border-radius: 999px;
+  padding: 9px 26px;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(47, 111, 224, 0.35);
+}
+
+button.lumos-primary:hover { background-image: linear-gradient(180deg, #6ba6ff, #3577e8); }
+button.lumos-primary:disabled { opacity: 0.45; box-shadow: none; }
+
+button.lumos-secondary {
+  background-image: none;
+  background-color: rgba(255, 255, 255, 0.92);
+  color: #16253a;
+  border: 1px solid rgba(24, 42, 66, 0.12);
+  border-radius: 999px;
+  padding: 8px 20px;
+  font-weight: 500;
+}
+
+button.lumos-secondary:hover { border-color: rgba(47, 111, 224, 0.55); }
+button.lumos-secondary:disabled { opacity: 0.45; }
+
+.lumos-dark button.lumos-secondary {
+  background-color: rgba(30, 41, 58, 0.9);
+  color: #e9f1fd;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+button.lumos-ghost {
+  background: none;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: rgba(24, 40, 62, 0.62);
+  padding: 8px 12px;
+}
+
+button.lumos-ghost:hover { color: #2f6fe0; }
+
+.lumos-dark button.lumos-ghost { color: rgba(222, 232, 246, 0.62); }
+.lumos-dark button.lumos-ghost:hover { color: #9cc4ff; }
+
+/* Choice tiles: a toggle button whose label is a small layout of its own. */
+button.lumos-tile {
+  background-image: none;
+  background-color: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(24, 42, 66, 0.10);
+  border-radius: 14px;
+  padding: 12px 14px;
+  box-shadow: none;
+}
+
+button.lumos-tile:hover { border-color: rgba(47, 111, 224, 0.45); }
+
+button.lumos-tile:checked {
+  border: 2px solid #2f6fe0;
+  background-color: rgba(76, 141, 255, 0.12);
+}
+
+.lumos-dark button.lumos-tile {
+  background-color: rgba(24, 34, 50, 0.80);
+  border-color: rgba(255, 255, 255, 0.10);
+}
+
+.lumos-dark button.lumos-tile:checked {
+  background-color: rgba(76, 141, 255, 0.22);
+  border-color: #6aa4ff;
+}
+
+/* Segmented control: linked buttons that read as one pill. */
+.lumos-seg { border-radius: 999px; }
+
+.lumos-seg button {
+  background-image: none;
+  background-color: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(24, 42, 66, 0.12);
+  border-radius: 999px;
+  padding: 7px 18px;
+  box-shadow: none;
+  font-weight: 500;
+}
+
+.lumos-seg button:checked {
+  background-image: linear-gradient(180deg, #5b9bff, #2f6fe0);
+  color: #ffffff;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.lumos-dark .lumos-seg button {
+  background-color: rgba(28, 38, 55, 0.85);
+  color: #e9f1fd;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+/* --------------------------------------------------------------- footer -- */
+
+.lumos-nav {
+  background-color: rgba(255, 255, 255, 0.82);
+  border-top: 1px solid rgba(255, 255, 255, 0.9);
+  padding: 12px 22px;
+}
+
+.lumos-dark .lumos-nav {
+  background-color: rgba(20, 28, 42, 0.80);
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+.lumos-status {
+  font-size: 12px;
+  color: rgba(22, 34, 52, 0.72);
+}
+
+.lumos-dark .lumos-status { color: rgba(226, 235, 248, 0.72); }
+
+scrolledwindow undershoot,
+scrolledwindow overshoot {
+  background: none;
+  box-shadow: none;
+}
+
+scrolledwindow { border: none; }

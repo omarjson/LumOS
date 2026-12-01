@@ -24,9 +24,11 @@ shipping empty placeholders.
 | `lumos/wizard/lumos-setup-wizard.py` | the ten-screen GTK 3 Setup Wizard (Section 11) | `/usr/local/bin/lumos-setup-wizard` |
 | `lumos/wizard/lumos-first-boot` | one-shot root preparation for the wizard | `/usr/local/lib/lumos/lumos-first-boot` |
 | `lumos/wizard/lumos-provision-user` | creates a Guardian/Learner account and its own Hermes home | `/usr/local/lib/lumos/lumos-provision-user` |
+| `lumos/installer/lumos-install-hermes` | installs (and re-installs) Hermes, Ollama and the local model on first run; root, through pkexec | `/usr/local/lib/lumos/lumos-install-hermes` |
 | `lumos/configs/systemd/lumos-setup-wizard.service` | first-boot unit, enabled in `multi-user.target` | `/etc/systemd/system/` |
 | `lumos/configs/xdg/autostart/lumos-setup-wizard.desktop` | launches the wizard in the Xfce session | `/etc/xdg/autostart/` |
 | `lumos/test/lumos-wizard-selftest.sh` | CI-only guest harness that drives the ten screens under Xvfb (`--test-hooks` builds only) | `/usr/local/lib/lumos/lumos-wizard-selftest` |
+| `lumos/test/fixtures/hermes-installer.sh` | CI-only stand-in Hermes installer, so the selftest proves the network install path in a guest with no network | `/usr/local/lib/lumos/test/fixtures/` |
 | `lumos/configs/systemd/lumos-selftest.service` | CI-only selftest unit, inert without `lumos.selftest=1` on the kernel command line | `/etc/systemd/system/` |
 | `lumos/configs/polkit/org.lumos.provision.policy` | lets the wizard create accounts through pkexec | `/usr/share/polkit-1/actions/` |
 | `lumos/skills/lumos/*/SKILL.md` | 35 Hermes skills, one per Section 8 module | `/opt/lumos/skills/lumos/`, then each user's `~/.hermes/skills/lumos/` |
@@ -39,10 +41,16 @@ State is per user in `~/.lumos/` (`setup-state.json`, `setup.log`,
 not a second skill tree. The wizard resumes at the screen it saved, and skips
 itself when it is launched from the live medium rather than an installed system.
 
-Hermes is baked in from the network at build time, as Section 3 requires. Ollama
-is installed with an empty model store: the Setup Wizard pulls the local weights
-on first run (see Size), so the ISO does not carry ~700 MB the user may never
-load. `--with-model-cache` bakes the model in for an offline-only image.
+Hermes is **not** baked into the image any more. The wizard installs the
+current version on first run through `lumos-install-hermes`, which downloads the
+official installer, records its SHA256, runs it with `--skip-browser`, verifies
+it and records the result in `/var/lib/lumos/install.json`. Ollama and the local
+weights go through the same helper. The image therefore only changes when the OS
+or this layer changes, and the user always gets the current agent instead of the
+snapshot of the day the ISO was built. `--with-hermes-bake`, `--with-ollama-bake`
+and `--with-model-cache` produce the old offline-first image, and
+`scripts/build-hermes-bundle.sh` publishes `hermes-skel.tar.zst` for a laptop
+with no connection.
 
 ## What a run does
 
@@ -73,16 +81,13 @@ The nine steps below are Section 12, in order.
    or `gnome-shell` appears; `xfce4-polkit` is installed best-effort so the
    wizard can authenticate pkexec; with `--test-hooks`, `xvfb` joins the set),
    copy `lumos/` to `/opt/lumos/` and install
-   the wizard, its unit, its autostart entry, the polkit action and the six
-   wallpapers, install the Hermes
-   skeleton with `HERMES_HOME=INSTALL_DIR=/opt/lumos/hermes-skel` and
-   `--skip-browser` (see Size), verify
-   `hermes --help`/`hermes doctor`, install Ollama with an empty
-   `/usr/share/ollama/.ollama/models` (the wizard pulls
-   `hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` on first run; `--with-model-cache`
-   bakes it), set a 30 s keep-alive, delete Ollama's
-   CUDA/ROCm/oneAPI runners if the tarball ships them (Section 4 is CPU-only),
-   then slim (apt autoremove, docs sans copyright, man pages, snapd/fontconfig
+   the wizard, its unit, its autostart entry, the polkit action, the LAN
+   installer and the six wallpapers. Hermes and Ollama are **not** installed
+   here by default: the Setup Wizard fetches them on first run, or the build is
+   given `--with-hermes-bake` / `--with-ollama-bake` (+ `--with-model-cache` for
+   the weights), which installs the skeleton, verifies `hermes --help` /
+   `hermes doctor`, sets the 30 s Ollama keep-alive and deletes Ollama's
+   CUDA/ROCm/oneAPI runners (Section 4 is CPU-only). Then slim (apt autoremove, docs sans copyright, man pages, snapd/fontconfig
    caches), clean apt, repack
    with `mksquashfs -comp xz -Xbcj x86 -Xdict-size 100% -no-exports`, rewrite
    `md5sum.txt`, and rebuild with a
@@ -146,10 +151,51 @@ survive the reboot; the CI job mounts the disk image afterwards, asserts
 `WIZARD_SELFTEST_RESUME=ok from=5` and that all ten screens reported `ok=yes`,
 and uploads the PNGs as the **lumos-wizard-selftest** artifact. A screen that
 fails to build (the wizard would show "This step could not be shown") or that
-renders blank fails the build. This exercises the real wizard binary and the
+renders blank fails the build. Every capture is taken at **1024x600** (the dv6
+panel) and is checked for a minimum number of distinct colours, so a stylesheet
+that silently fails to load fails the build instead of shipping an unstyled
+wizard. One extra dark-theme pass captures screens 0 and 5 as
+`wizard-dark-*.png`.
+
+Phase 2 also runs the real `lumos-install-hermes` against the local fixture the
+build installs with `--test-hooks` (`/etc/lumos/install.conf` points it at
+`file:///usr/local/lib/lumos/test/fixtures/hermes-installer.sh`). That proves
+download → hash → run → verify → `install.json` on a guest with no network; only
+the real 2 GB download is out of CI's reach. The job asserts
+`WIZARD_SELFTEST_INSTALLER=ok`. This exercises the real wizard binary and the
 real assets (skills manifest, wallpapers, CSS) from the built squashfs. It does
 not log in to a desktop session, so it does not test the XDG autostart path
 itself - that stays covered by the enabled-unit assertion in the smoke test.
+
+## First run: what the image downloads
+
+The ISO carries Xubuntu, the desktop layer and the LumOS layer. These arrive the
+first time the Setup Wizard runs, all through `lumos-install-hermes` (root, via
+pkexec, progress in `/var/lib/lumos/install.status`):
+
+| Component | Roughly | Where |
+| --- | --- | --- |
+| Hermes (official installer, `--skip-browser`) | ~2 GB | `hermes-agent.nousresearch.com/install.sh` |
+| Ollama (CPU runners only) | ~0.4 GB | `ollama.com/install.sh` |
+| Qwen 3.5 0.8B Q4_K_M weights | ~0.53 GB | `hf.co/unsloth/Qwen3.5-0.8B-GGUF` |
+
+Every one of them is optional and skippable: setup finishes offline, the desktop
+works, and Hermes can be added later from the same screen or from Settings. Every
+one of them stays updatable afterwards with `hermes update`, `apt`, or a new
+`ollama pull` - nothing is pinned to the image.
+
+No connection at all? `scripts/build-hermes-bundle.sh` (run by the workflow as the
+**lumos-hermes-bundle** artifact) produces `hermes-skel.tar.zst`, and the wizard's
+**Install from file...** button takes it from a USB stick:
+
+```bash
+pkexec /usr/local/lib/lumos/lumos-install-hermes --component hermes \
+  --from-file /media/$USER/USB/hermes-skel.tar.zst
+```
+
+The download is never piped straight into a shell: the helper saves the file,
+records its byte size and SHA256 in `/var/lib/lumos/install.log`, and only then
+runs it. `install.json` keeps the resolved version and hash for later auditing.
 
 ## Size
 
@@ -158,22 +204,32 @@ This image is as small as the pinned base and the mandatory payload allow:
 | Layer | Roughly |
 | --- | --- |
 | untouched Xubuntu 24.04.3 payload (both live layers stay in place) | 3.5 GiB |
-| Hermes runtime (uv, Python, Node, ffmpeg, agent checkout) | ~2.2 GiB |
-| Ollama runtime, empty model store | ~0.4 GiB |
-| LumOS layer (wizard, 35 skills, wallpapers, CSS) | < 1 MiB |
-| Qwen 3.5 0.8B Q4_K_M weights | 0.7 GiB, **not in the image** by default |
+| Hermes runtime (downloaded on first run, not in the image) | 0 GiB in the ISO |
+| Ollama runtime and weights (downloaded on first run) | 0 GiB in the ISO |
+| LumOS layer (wizard, installer helper, 35 skills, wallpapers, CSS) | ~1 MiB |
 
-Why Hermes is the biggest line item: the official installer is an agent runtime,
+The image is now close to the pinned base's own size: the largest line item left
+is Xubuntu, which Section 2 pins and Section 13 requires to stay an updatable
+Xubuntu LTS. The agent, the runtime and the weights left the ISO because they are
+exactly the parts that change every week; the build only has to run when the OS
+or this layer changes.
+
+Why the agent used to be the biggest line item, for reference when a baked image
+is built with `--with-hermes-bake`: the official installer is an agent runtime,
 not a script. A fresh skeleton is 2.4 GiB, mostly `tools/` (FFmpeg 438 MB,
 Python 3.14 247 MB, Node 217 MB, pnpm, uv, ripgrep), the Python environment it
 runs in (339 MB), the agent checkout with its git history for `hermes update`
 (913 MB, of which `node_modules` 323 MB and `.git` 310 MB) and a 22 MB uv cache.
+That is why the deferral, not another compression flag, is the size lever.
 
 Size levers that are on by default:
 
-* Hermes is installed with `--skip-browser`, which drops its Playwright
-  Chromium download (several hundred MiB). It is remembered by the installer, so
-  `hermes update` will not bring it back; a user who wants it runs
+* Hermes, Ollama and the weights are not in the image at all; they are installed
+  on first run (see above). This is the largest lever and the one that keeps the
+  agent current.
+* The `--with-hermes-bake` path installs with `--skip-browser`, which drops
+  Playwright's Chromium (several hundred MiB). It is remembered by the installer,
+  so `hermes update` will not bring it back; a user who wants it runs
   `hermes pm install chromium`. `--with-hermes-browser` restores the old
   behaviour.
 * Hermes bytecode caches, package-manager caches and install logs are pruned at
@@ -275,13 +331,16 @@ Requirements: root, network access during the chroot steps, ~25 GB free on the
 filesystem holding `work/`, and a verified `base.iso`. The script prints
 progress, refuses to start without 20 GB free, and writes `BUILD-LOG.txt`.
 
-Debug flags (**not** for a release image):
+Flags:
 
 ```bash
---skip-hermes   # no /opt/lumos/hermes-skel
---skip-ollama   # no Ollama and no local model
---serial-console  # add console=ttyS0 to boot entries (harmless on hardware)
---work DIR      # scratch directory
+--serial-console     # add console=ttyS0 to boot entries (harmless on hardware)
+--with-hermes-bake   # bake Hermes into the image (offline-first image)
+--with-ollama-bake   # bake Ollama (implies the runtime, not the weights)
+--with-model-cache   # bake Qwen 3.5 0.8B too (~700 MB, offline-only image)
+--with-hermes-browser  # also install Playwright Chromium when baking
+--test-hooks         # CI only: selftest unit + local installer fixture
+--work DIR           # scratch directory
 ```
 
 ## What the QEMU test does and does not check
@@ -305,11 +364,14 @@ source are in the repository.
   desktop layer the build rewrites, the per-user Hermes runtime (its own Python
   and Node) and the 533 MB model. `BUILD-LOG.txt` records the uncompressed size
   of each payload and the old vs new squashfs so a size change is explainable.
-* Hermes and Ollama are installed at build time, so the workflow needs network
-  access during the chroot. A failed Hermes install fails the build rather than
-  shipping an image without an agent.
-* The model pull is a real download into the image (about 533 MB). If the
-  Hugging Face reference fails, the script falls back to
-  `hf.co/mradermacher/Qwen3.5-0.8B-Base-GGUF:Q4_K_M`; both failing is an error.
+* The chroot still needs network access (apt, Ulauncher), but a failed Hermes
+  download no longer fails the build: the agent is installed at first run. A
+  baked image (`--with-hermes-bake`) still fails loudly if its installer breaks.
+* The first run needs a connection for the agent, the runtime and the weights
+  (about 3 GB in total). That is the trade for a smaller ISO and a current agent;
+  the offline bundle artifact is the answer for a laptop with no network, and
+  setup itself completes without one.
+* If both Hugging Face model references fail, the wizard reports it and the user
+  can retry from the same screen or pick a cloud model; nothing else breaks.
 * `BUILD-LOG.txt` is the record of the run. If a build fails, read it before
   reading anything else.

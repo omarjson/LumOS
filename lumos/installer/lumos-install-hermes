@@ -1,0 +1,322 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# LumOS network installer, machine side.
+#
+# The ISO carries Xubuntu plus the LumOS layer only. Hermes, Ollama and the
+# local model are fetched here, on first run, so the image stays small and the
+# user gets the current Hermes instead of the snapshot of build day. Every
+# component stays updatable afterwards: `hermes update`, `apt`, `ollama pull`.
+#
+# Runs as root through polkit, started by the Setup Wizard:
+#   pkexec /usr/local/lib/lumos/lumos-install-hermes --component hermes
+#   pkexec /usr/local/lib/lumos/lumos-install-hermes --component hermes --from-file FILE
+#   pkexec /usr/local/lib/lumos/lumos-install-hermes --component ollama
+#   pkexec /usr/local/lib/lumos/lumos-install-hermes --component model
+#   pkexec /usr/local/lib/lumos/lumos-install-hermes --provision-all
+#
+# Progress is written to /var/lib/lumos/install.status (a small JSON file the
+# wizard polls) and to /var/lib/lumos/install.log. A downloaded installer is
+# never piped straight into a shell: it is saved, its size and SHA256 are
+# recorded, and only then is it run.
+set -eu
+
+STATE_DIR=/var/lib/lumos
+LOG="$STATE_DIR/install.log"
+STATUS="$STATE_DIR/install.status"
+RECORD="$STATE_DIR/install.json"
+SKEL=/opt/lumos/hermes-skel
+SKILLS=/opt/lumos/skills/lumos
+CONF=/etc/lumos/install.conf
+
+HERMES_INSTALLER_URL=https://hermes-agent.nousresearch.com/install.sh
+OLLAMA_INSTALL_URL=https://ollama.com/install.sh
+OLLAMA_MODEL=hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M
+OLLAMA_MODEL_FALLBACK=hf.co/mradermacher/Qwen3.5-0.8B-Base-GGUF:Q4_K_M
+OLLAMA_MODELS_DIR=/usr/share/ollama/.ollama/models
+
+# A CI fixture (and only a fixture) can point the installer at a local file.
+# pkexec strips the environment, so this is a root-owned config, not an env var.
+if [ -r "$CONF" ]; then
+  # shellcheck disable=SC1090
+  . "$CONF"
+fi
+
+COMPONENT=""
+FROM_FILE=""
+PROVISION_ALL=0
+WORK=""
+
+usage() {
+  cat >&2 <<'EOF'
+usage: lumos-install-hermes --component hermes|ollama|model [--from-file PATH]
+       lumos-install-hermes --provision-all
+EOF
+  exit 2
+}
+
+log() {
+  printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+say() {
+  for dev in /dev/ttyS0 /dev/console; do
+    if [ -w "$dev" ]; then printf 'LUMOS_INSTALL=%s\n' "$*" >"$dev" 2>/dev/null || true; fi
+  done
+  printf 'LUMOS_INSTALL=%s\n' "$*"
+}
+
+# JSON-safe message: drop quotes, backslashes and newlines.
+clean() {
+  printf '%s' "$1" | tr -d '"\\\n\r\t' | cut -c1-200
+}
+
+status() {
+  phase=$1
+  percent=$2
+  shift 2
+  message=$(clean "$*")
+  umask 022
+  tmp="$STATE_DIR/.install.status.$$"
+  printf '{"component":"%s","phase":"%s","percent":%s,"message":"%s","updated":"%s"}\n' \
+    "$COMPONENT" "$phase" "$percent" "$message" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >"$tmp"
+  mv "$tmp" "$STATUS"
+  chmod 0644 "$STATUS" 2>/dev/null || true
+  log "status $COMPONENT $phase $percent% $message"
+  say "$COMPONENT $phase $percent% $message"
+}
+
+on_exit() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    status failed 100 "The $COMPONENT install stopped (exit $rc). See $LOG."
+  fi
+  [ -n "$WORK" ] && rm -rf "$WORK"
+  exit "$rc"
+}
+
+# fetch URL DEST: an HTTP status failure is a failure, never an empty file.
+fetch() {
+  url=$1
+  dest=$2
+  status download 15 "Downloading $COMPONENT..."
+  curl -fsSL --retry 3 --retry-delay 5 --retry-connrefused \
+    --connect-timeout 25 --max-time 3600 -o "$dest" "$url" || return 1
+  [ -s "$dest" ] || return 1
+  bytes=$(stat -c %s "$dest" 2>/dev/null || echo 0)
+  sha=$(sha256sum "$dest" | cut -d' ' -f1)
+  log "downloaded $url ($bytes bytes, sha256 $sha)"
+  status download 40 "Downloaded $bytes bytes (sha256 ${sha%%????????????????????????????????}...)"
+  return 0
+}
+
+hermes_binary() {
+  for candidate in "$SKEL/bin/hermes" "$SKEL/hermes" /usr/local/bin/hermes; do
+    if [ -x "$candidate" ]; then printf '%s' "$candidate"; return 0; fi
+  done
+  return 1
+}
+
+write_record() {
+  version=$1
+  installer_sha=unknown
+  if [ -n "$WORK" ] && [ -f "$WORK/installer.sha256" ]; then
+    installer_sha=$(cat "$WORK/installer.sha256")
+  fi
+  umask 022
+  tmp="$STATE_DIR/.install.json.$$"
+  {
+    printf '{\n'
+    printf '  "component": "hermes",\n'
+    printf '  "version": "%s",\n' "$(clean "$version")"
+    printf '  "skeleton": "%s",\n' "$SKEL"
+    printf '  "installer_url": "%s",\n' "$(clean "${HERMES_INSTALLER_URL}")"
+    printf '  "installer_sha256": "%s",\n' "$installer_sha"
+    printf '  "installed_at": "%s",\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf '  "update_with": "hermes update"\n'
+    printf '}\n'
+  } >"$tmp"
+  mv "$tmp" "$RECORD"
+  chmod 0644 "$RECORD" 2>/dev/null || true
+}
+
+install_from_archive() {
+  archive=$1
+  [ -f "$archive" ] || { status failed 100 "No such file: $archive"; return 1; }
+  status install 55 "Installing Hermes from $(basename "$archive")..."
+  case "$archive" in
+    *.tar.zst) tar --zstd -xf "$archive" -C "$SKEL" ;;
+    *.tar.xz)  tar -xJf "$archive" -C "$SKEL" ;;
+    *.tar.gz|*.tgz) tar -xzf "$archive" -C "$SKEL" ;;
+    *) status failed 100 "Unsupported archive: $archive (use .tar.zst)"; return 1 ;;
+  esac
+  return 0
+}
+
+install_hermes() {
+  COMPONENT=hermes
+  mkdir -p "$SKEL"
+  WORK=$(mktemp -d)
+  if [ -n "$FROM_FILE" ]; then
+    install_from_archive "$FROM_FILE" || return 1
+  else
+    fetch "$HERMES_INSTALLER_URL" "$WORK/install.sh" \
+      || { status failed 100 "Could not download the Hermes installer. Check the connection and retry."; return 1; }
+    sha256sum "$WORK/install.sh" | cut -d' ' -f1 >"$WORK/installer.sha256"
+    status install 50 "Running the official Hermes installer (browser support skipped)..."
+    # Same installer Section 3 names, with HERMES_HOME/INSTALL_DIR pointed at the
+    # skeleton the per-user provisioning copies from. --skip-browser leaves out
+    # Playwright's Chromium; `hermes pm install chromium` adds it later.
+    if ! env HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+         HERMES_HOME="$SKEL" INSTALL_DIR="$SKEL" \
+         bash "$WORK/install.sh" --skip-browser >>"$LOG" 2>&1; then
+      status failed 100 "The Hermes installer failed. See $LOG."
+      return 1
+    fi
+  fi
+
+  status verify 80 "Verifying Hermes..."
+  [ -d "$SKEL" ] || { status failed 100 "The installer did not create $SKEL"; return 1; }
+  chmod -R a+rX "$SKEL"
+  bin=$(hermes_binary) || { status failed 100 "No hermes executable in $SKEL"; return 1; }
+  version=$(env HOME=/root HERMES_HOME="$SKEL" timeout 120 "$bin" --version 2>&1 | tail -1 || true)
+  [ -n "$version" ] || version=unknown
+  log "hermes version: $version"
+  write_record "$version"
+  status verify 95 "Hermes $version installed."
+  provision_all
+  status done 100 "Hermes is ready."
+  return 0
+}
+
+install_ollama() {
+  COMPONENT=ollama
+  WORK=$(mktemp -d)
+  if command -v ollama >/dev/null 2>&1; then
+    status done 100 "Ollama is already installed."
+    return 0
+  fi
+  fetch "$OLLAMA_INSTALL_URL" "$WORK/install.sh" \
+    || { status failed 100 "Could not download the Ollama installer. Check the connection and retry."; return 1; }
+  status install 50 "Running the official Ollama installer (CPU only)..."
+  if ! sh "$WORK/install.sh" >>"$LOG" 2>&1; then
+    status failed 100 "The Ollama installer failed. See $LOG."
+    return 1
+  fi
+
+  # Section 4: the reference dv6 has no GPU and no AVX. CUDA/ROCm/oneAPI runners
+  # are dead weight, and the shipped service must stay CPU-only and short-lived.
+  installed_runners=$(du -sm /usr/lib/ollama 2>/dev/null | cut -f1 || echo 0)
+  rm -rf /usr/lib/ollama/cuda_v* /usr/lib/ollama/rocm /usr/lib/ollama/oneapi 2>/dev/null || true
+  rm -f /usr/lib/ollama/libggml*cuda* /usr/lib/ollama/libggml*rocm* /usr/lib/ollama/libggml*hip* 2>/dev/null || true
+  log "ollama installed (${installed_runners} MB before the GPU runner prune)"
+  mkdir -p /etc/systemd/system/ollama.service.d
+  cat >/etc/systemd/system/ollama.service.d/lumos.conf <<'EOF'
+# LumOS: CPU-only budget hardware. Short keep-alive so the 0.8B weights are not
+# held in RAM while idle (Section 1 and Section 4).
+[Service]
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+Environment="OLLAMA_KEEP_ALIVE=30s"
+Environment="OLLAMA_MAX_LOADED_MODELS=1"
+Environment="OLLAMA_NUM_PARALLEL=1"
+EOF
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  # The daemon writes the store as the ollama user, which the installer creates.
+  if id ollama >/dev/null 2>&1; then
+    install -d -o ollama -g ollama -m 0755 "$OLLAMA_MODELS_DIR" || true
+  fi
+  status done 100 "Ollama is installed. The model is pulled from Setup > Models."
+  return 0
+}
+
+install_model() {
+  COMPONENT=model
+  command -v ollama >/dev/null 2>&1 \
+    || { status failed 100 "Ollama is not installed yet. Install it first, then retry the model."; return 1; }
+  status install 10 "Starting Ollama..."
+  systemctl start ollama >/dev/null 2>&1 || true
+  ready=0
+  for _ in $(seq 1 60); do
+    if curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 1
+  done
+  [ "$ready" -eq 1 ] || { status failed 100 "Ollama did not start on 127.0.0.1:11434."; return 1; }
+
+  status download 25 "Downloading Qwen 3.5 0.8B (about 533 MB)..."
+  if ! OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL" >>"$LOG" 2>&1; then
+    log "primary model pull failed; trying $OLLAMA_MODEL_FALLBACK"
+    status download 60 "Primary mirror failed; trying the fallback mirror..."
+    if ! OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL_FALLBACK" >>"$LOG" 2>&1; then
+      status failed 100 "The model download failed. Retry, or pick a cloud model."
+      return 1
+    fi
+  fi
+  status done 100 "Qwen 3.5 0.8B is ready: offline answers from now on."
+  return 0
+}
+
+# Copy the skeleton into every real account's own ~/.hermes and create the
+# isolated Hermes profile. Used after a late install (Settings > Hermes) so
+# accounts created before the download get their agent too.
+provision_all() {
+  COMPONENT=provision
+  [ -d "$SKEL" ] || return 0
+  for home in /home/*; do
+    [ -d "$home" ] || continue
+    user=$(basename "$home")
+    id "$user" >/dev/null 2>&1 || continue
+    log "provisioning $user from $SKEL"
+    install -d -o "$user" -g "$user" -m 0700 "$home/.hermes"
+    cp -a "$SKEL/." "$home/.hermes/" 2>>"$LOG" || log "WARNING: skeleton copy partly failed for $user"
+    chown -R "$user:$user" "$home/.hermes" 2>/dev/null || true
+    if [ -d "$SKILLS" ]; then
+      install -d -o "$user" -g "$user" -m 0755 "$home/.hermes/skills"
+      cp -a "$SKILLS" "$home/.hermes/skills/lumos" 2>>"$LOG" || true
+      chown -R "$user:$user" "$home/.hermes/skills/lumos" 2>/dev/null || true
+    fi
+    bin=""
+    for candidate in "$home/.hermes/bin/hermes" "$home/.hermes/hermes"; do
+      if [ -x "$candidate" ]; then bin=$candidate; break; fi
+    done
+    if [ -n "$bin" ] && command -v runuser >/dev/null 2>&1; then
+      timeout 180 runuser -u "$user" -- env HOME="$home" HERMES_HOME="$home/.hermes" \
+        "$bin" profile create "$user" >>"$LOG" 2>&1 \
+        || log "WARNING: hermes profile create failed for $user"
+    fi
+  done
+  return 0
+}
+
+# ------------------------------------------------------------------- main ---
+
+[ "$(id -u)" -eq 0 ] || { echo "lumos-install-hermes: must run as root" >&2; exit 1; }
+install -d -m 0755 "$STATE_DIR"
+umask 022
+log "invoked: $*"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --component) COMPONENT="${2:-}"; shift 2 ;;
+    --from-file) FROM_FILE="${2:-}"; shift 2 ;;
+    --provision-all) PROVISION_ALL=1; shift ;;
+    -h|--help) usage ;;
+    *) usage ;;
+  esac
+done
+
+trap on_exit EXIT
+
+if [ "$PROVISION_ALL" -eq 1 ] && [ -z "$COMPONENT" ]; then
+  provision_all
+  status done 100 "Accounts updated with the installed Hermes."
+  exit 0
+fi
+
+case "$COMPONENT" in
+  hermes) install_hermes ;;
+  ollama) install_ollama ;;
+  model) install_model ;;
+  *) usage ;;
+esac

@@ -1,0 +1,127 @@
+# LumOS v1
+
+A calm, glassy Xubuntu 24.04 LTS laptop that runs its own AI: a ten-screen Setup
+Wizard, Guardian and Learner profiles, 35 on-device Hermes skills, and a local
+model for offline work. Built for a 2009 HP Pavilion dv6 (Core 2 Duo T6400, 3 GB
+RAM, Intel GMA 4500MHD) and for any low-power PC that should still get a modern
+desktop.
+
+- **Base:** Xubuntu 24.04.3 LTS (Xfce), updatable until 31 May 2029 with `apt`.
+- **Brain:** [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT),
+  installed per user - never forked, never rebranded. `hermes update`,
+  `hermes doctor` and `hermes gateway` stay Hermes.
+- **Models:** Qwen 3.5 0.8B Q4_K_M locally through Ollama, CPU-only, short
+  keep-alive; any cloud provider through Hermes when you allow it.
+- **Size:** the ISO carries the OS and the LumOS layer only. The agent, the
+  runtime and the weights are installed over the network on first run, so the
+  image only changes when the OS or this layer changes.
+
+The build spec is [`LumOS-AI-Agent-Prompt.md`](LumOS-AI-Agent-Prompt.md); the
+pipeline is described in [`README-BUILD.md`](README-BUILD.md).
+
+## Install
+
+The image is built by GitHub Actions and ships split, because GitHub rejects
+release assets of 2 GiB or more.
+
+1. **Download** every part of `LumOS-v1-FULL.iso` from the
+   [Releases](../../releases) page (or from the run's `lumos-v1-iso-parts`
+   artifact), plus `SHA256SUMS` and `JOIN.txt`.
+2. **Rejoin** the parts - they are numbered, so glob order is the right order:
+
+   ```bash
+   cat LumOS-v1-FULL.iso.part-* > LumOS-v1-FULL.iso
+   sha256sum -c SHA256SUMS
+   ```
+
+   On Windows use 7-Zip: select every `.part-01`, `.part-02`, ... file,
+   **Extract** into one folder, then rename the result to `LumOS-v1-FULL.iso`.
+
+3. **Flash** the *rejoined* ISO to a USB stick (Balena Etcher, Rufus in DD mode,
+   or `sudo dd if=LumOS-v1-FULL.iso of=/dev/sdX bs=4M status=progress oflag=sync`).
+4. **Boot** the stick and install LumOS with the Xubuntu installer on the live
+   desktop.
+5. **Reboot into the installed system.** The Setup Wizard starts on its own:
+   language and accessibility, Wi-Fi, Guardian and Learner profiles, the Hermes
+   brain, the gateway, the model, skills, appearance, backup and privacy, then
+   finish. It saves after every screen, so a reboot resumes where you stopped,
+   and every step can be skipped.
+
+On a 3 GB dv6, expect the desktop in a couple of minutes and setup to take about
+ten - plus the download in step 5 below.
+
+## First run downloads
+
+Nothing below is baked into the ISO: the wizard installs each piece through
+`lumos-install-hermes` (root, via pkexec) and records what it fetched in
+`/var/lib/lumos/install.json`.
+
+| Piece | Roughly | Installed by |
+| --- | --- | --- |
+| Hermes (official installer, browser support skipped) | ~2 GB | Setup Wizard, screen "Hermes brain" |
+| Ollama, CPU runners only | ~0.4 GB | Setup Wizard, same screen |
+| Qwen 3.5 0.8B Q4_K_M | ~0.53 GB | Setup Wizard, screen "Pick your brain" |
+
+All three are optional, skippable and retryable; the desktop works without them.
+Without a connection you can install the same agent from a file: the
+`lumos-hermes-bundle` artifact contains `hermes-skel.tar.zst`, and the wizard's
+**Install from file...** button takes it from a USB stick.
+
+## Updating
+
+```bash
+sudo apt update && sudo apt upgrade -y    # OS and security patches
+hermes update                             # the agent, whenever you like
+hermes doctor                             # its health check
+ollama pull <model>                       # a different or newer local model
+```
+
+That is the whole point of the split: Ubuntu updates the machine, Hermes updates
+itself, and a new LumOS ISO is only needed for a new base or a new version of
+this layer.
+
+## Screenshots
+
+Every build runs the Setup Wizard for real in QEMU, drives all ten screens,
+captures each one at 1024x600 and reboots the guest to prove it resumes on the
+right screen. The PNGs are the **lumos-wizard-selftest** artifact of the latest
+[Actions run](../../actions/workflows/build-lumos.yml); committed copies live in
+`docs/screenshots/` once a run's artifact has been downloaded.
+
+## Hardware
+
+| | |
+| --- | --- |
+| CPU | Core 2 Duo T6400, 2 GHz (SSE4.1, no AVX) - inference stays on the CPU runner |
+| RAM | 3 GB (idle target 600-700 MB with the model unloaded) |
+| Disk | 240 GB HDD |
+| GPU | Intel GMA 4500MHD, out of the box with the LTS HWE stack |
+| Display | 1024x600 - every wizard screen is designed and tested at that size |
+
+## Repository layout
+
+| Path | What it is |
+| --- | --- |
+| `lumos/wizard/` | the ten-screen GTK 3 Setup Wizard and its first-boot helpers |
+| `lumos/installer/` | `lumos-install-hermes`: first-run install of Hermes, Ollama and the model |
+| `lumos/skills/lumos/` | 35 Hermes skills, one per Section 8 module |
+| `lumos/configs/` | glass stylesheet, systemd units, polkit action, plank dock, xfconf |
+| `lumos/wallpapers/` | six glassy wallpapers, three dark and three light |
+| `lumos/test/` | CI-only wizard selftest harness and its installer fixture |
+| `scripts/build-lumos.sh` | remasters the pinned Xubuntu ISO into `LumOS-v1-FULL.iso` |
+| `scripts/build-hermes-bundle.sh` | builds the offline `hermes-skel.tar.zst` bundle |
+| `.github/workflows/build-lumos.yml` | build, QEMU smoke test, wizard test, split, release |
+| `LumOS-AI-Agent-Prompt.md` | the v1 spec these files implement |
+| `README-BUILD.md` | how the pipeline works, how to trigger it, how to rejoin parts |
+
+## Building it yourself
+
+Every release image is built by GitHub Actions (push to `main`, manual dispatch,
+or a `v1.0` tag). To iterate on the layer, see
+[`README-BUILD.md`](README-BUILD.md) - the build needs root, network access during
+the chroot, a verified base ISO and about 25 GB of scratch space.
+
+## License
+
+MIT, matching Hermes Agent. LumOS is not affiliated with Canonical or Nous
+Research.

@@ -22,20 +22,27 @@
 #   --log PATH         build log (default: <repo>/BUILD-LOG.txt)
 #   --serial-console   add console=ttyS0 to the ISO boot entries so CI can
 #                      assert on the QEMU serial log (harmless on hardware)
-#   --skip-hermes      DEBUG ONLY: do not bake the Hermes skeleton
-#   --with-model-cache bake the Qwen 3.5 0.8B weights into the image (offline-
-#                      only image, ~700 MB bigger; default is a wizard pull)
-#   --skip-ollama      DEBUG ONLY: do not install Ollama at all
+#   --with-hermes-bake bake the Hermes skeleton into the image (offline-first
+#                      image). Default: the Setup Wizard installs the current
+#                      Hermes on first run through lumos-install-hermes.
+#   --with-ollama-bake bake Ollama into the image. Default: installed on first run.
+#   --with-model-cache bake the Qwen 3.5 0.8B weights (implies --with-ollama-bake;
+#                      ~700 MB, for an offline-only image)
+#   --skip-hermes      DEBUG ONLY: alias for the default (no baked Hermes)
+#   --skip-ollama      DEBUG ONLY: no baked Ollama
 #   --with-hermes-browser
-#                      also install Hermes' Playwright Chromium (~0.5 GiB).
-#                      Off by default: the image is as small as it can be.
-#   --test-hooks       install the QEMU Setup Wizard selftest unit (CI only;
-#                      inert unless the kernel command line says lumos.selftest=1)
+#                      also install Hermes' Playwright Chromium (~0.5 GiB) when
+#                      baking. Off by default: the image is as small as it can be.
+#   --test-hooks       install the QEMU Setup Wizard selftest unit and the local
+#                      installer fixture (CI only; inert unless the kernel
+#                      command line says lumos.selftest=1)
 #   -h, --help         this text
 #
-# The debug skips exist so a broken network step can be isolated; a release
-# build must not use them (Section 3 makes Hermes mandatory). The local model is
-# pulled by the Setup Wizard on first run unless --with-model-cache is given.
+# The image ships Xubuntu plus the LumOS layer. Hermes, Ollama and the weights
+# are fetched on first run, so the ISO only changes when the OS or this layer
+# changes. The bake flags exist for an offline-first image; the local installer
+# fixture exists so CI can exercise that path without a 2 GB download.
+#
 
 set -Eeuo pipefail
 
@@ -65,8 +72,11 @@ OUTPUT_ISO="$PWD/LumOS-v1-FULL.iso"
 WORK_DIR="$REPO_ROOT/work"
 LOG_FILE="$REPO_ROOT/BUILD-LOG.txt"
 SERIAL_CONSOLE=0
-SKIP_HERMES=0
-SKIP_OLLAMA=0
+# Default: the image carries Xubuntu and this layer only. Hermes and Ollama are
+# installed by the Setup Wizard on first run (lumos-install-hermes), so the ISO
+# changes when the OS or this layer changes - not every time Hermes ships.
+HERMES_BAKED=0
+OLLAMA_BAKED=0
 BAKE_MODEL=0
 TEST_HOOKS=0
 # The biggest single size lever after the base payload: Hermes' Playwright
@@ -85,6 +95,7 @@ PACKAGES=(
   vlc
   cheese
   python3-gi
+  python3-gi-cairo
   gir1.2-gtk-3.0
   curl
   ca-certificates
@@ -96,7 +107,12 @@ ROOTFS=""
 MOUNTS=()
 
 usage() {
-  sed -n '15,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  # Print the header comment block: from "# Usage:" until the first line that
+  # is not a comment (a bare "#" line stays an empty line in the output).
+  awk 'BEGIN { printing = 0 }
+       /^# Usage:/ { printing = 1 }
+       printing && /^#/ { sub(/^# ?/, ""); print; next }
+       printing { exit }' "${BASH_SOURCE[0]}"
   exit "${1:-0}"
 }
 
@@ -148,9 +164,11 @@ while [ $# -gt 0 ]; do
     --work) WORK_DIR="${2:?--work needs a path}"; shift 2 ;;
     --log) LOG_FILE="${2:?--log needs a path}"; shift 2 ;;
     --serial-console) SERIAL_CONSOLE=1; shift ;;
-    --skip-hermes) SKIP_HERMES=1; shift ;;
-    --skip-ollama) SKIP_OLLAMA=1; shift ;;
-    --with-model-cache) BAKE_MODEL=1; shift ;;
+    --with-hermes-bake) HERMES_BAKED=1; shift ;;
+    --with-ollama-bake) OLLAMA_BAKED=1; shift ;;
+    --skip-hermes) HERMES_BAKED=0; shift ;;
+    --skip-ollama) OLLAMA_BAKED=0; shift ;;
+    --with-model-cache) BAKE_MODEL=1; OLLAMA_BAKED=1; shift ;;
     --no-model-cache) BAKE_MODEL=0; shift ;;
     --with-hermes-browser) HERMES_BROWSER=1; shift ;;
     --test-hooks) TEST_HOOKS=1; shift ;;
@@ -310,6 +328,7 @@ for required in \
   opt/lumos/wizard/lumos-setup-wizard.py \
   opt/lumos/wizard/lumos-first-boot \
   opt/lumos/wizard/lumos-provision-user \
+  opt/lumos/installer/lumos-install-hermes \
   opt/lumos/configs/systemd/lumos-setup-wizard.service \
   opt/lumos/configs/xdg/autostart/lumos-setup-wizard.desktop \
   opt/lumos/configs/polkit/org.lumos.provision.policy \
@@ -320,6 +339,7 @@ done
 if [ "$TEST_HOOKS" -eq 1 ]; then
   for required in \
     opt/lumos/test/lumos-wizard-selftest.sh \
+    opt/lumos/test/fixtures/hermes-installer.sh \
     opt/lumos/configs/systemd/lumos-selftest.service ; do
     [ -f "$ROOTFS/$required" ] || die "--test-hooks needs $required, which is missing"
   done
@@ -334,6 +354,10 @@ install -m 0755 "$ROOTFS/opt/lumos/wizard/lumos-first-boot" \
   "$ROOTFS/usr/local/lib/lumos/lumos-first-boot"
 install -m 0755 "$ROOTFS/opt/lumos/wizard/lumos-provision-user" \
   "$ROOTFS/usr/local/lib/lumos/lumos-provision-user"
+install -m 0755 "$ROOTFS/opt/lumos/installer/lumos-install-hermes" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-install-hermes"
+install -d -m 0755 "$ROOTFS/etc/lumos"
+log "LUMOS_INSTALLER=ok"
 install -m 0644 "$ROOTFS/opt/lumos/configs/gtk/lumos-glass.css" \
   "$ROOTFS/usr/share/lumos/gtk/lumos-glass.css"
 install -m 0644 "$ROOTFS/opt/lumos/configs/polkit/org.lumos.provision.policy" \
@@ -383,6 +407,17 @@ if [ "$TEST_HOOKS" -eq 1 ]; then
     || die "--test-hooks needs xvfb to drive the wizard headless"
   install -m 0755 "$ROOTFS/opt/lumos/test/lumos-wizard-selftest.sh" \
     "$ROOTFS/usr/local/lib/lumos/lumos-wizard-selftest"
+  # The installer fixture: a stand-in Hermes installer reachable as a local URL,
+  # so the selftest exercises download -> hash -> run -> verify -> record in a
+  # guest that has no network at all.
+  install -d -m 0755 "$ROOTFS/usr/local/lib/lumos/test/fixtures"
+  install -m 0644 "$ROOTFS/opt/lumos/test/fixtures/hermes-installer.sh" \
+    "$ROOTFS/usr/local/lib/lumos/test/fixtures/hermes-installer.sh"
+  cat >"$ROOTFS/etc/lumos/install.conf" <<'EOF'
+# CI only: the selftest installs Hermes from a local fixture, not the network.
+HERMES_INSTALLER_URL=file:///usr/local/lib/lumos/test/fixtures/hermes-installer.sh
+EOF
+  log "LUMOS_INSTALLER_FIXTURE=ok"
   install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-selftest.service" \
     "$ROOTFS/etc/systemd/system/lumos-selftest.service"
   chroot "$ROOTFS" systemctl --root=/ enable lumos-selftest.service >>"$LOG_FILE" 2>&1 \
@@ -393,9 +428,7 @@ if [ "$TEST_HOOKS" -eq 1 ]; then
 fi
 
 # ------------------------------------------------------------------ Hermes --
-if [ "$SKIP_HERMES" -eq 1 ]; then
-  log "WARNING: --skip-hermes given; the ISO will not ship Hermes (debug build only)"
-else
+if [ "$HERMES_BAKED" -eq 1 ]; then
   hermes_install_flags=""
   if [ "$HERMES_BROWSER" -eq 0 ]; then
     hermes_install_flags="--skip-browser"
@@ -477,6 +510,9 @@ else
     log "WARNING: hermes doctor reported issues on the fresh skeleton (see log)"
   fi
   log "HERMES_SKEL=ok"
+  log "HERMES_BAKED=1"
+else
+  log "HERMES_BAKED=0 (the Setup Wizard installs the current Hermes on first run)"
 fi
 
 # ---------------------------------------------------------- Ollama + model --
@@ -486,9 +522,7 @@ fi
 # Setup Wizard pulls Qwen 3.5 0.8B on first run (Screen 5, skippable, retried
 # from Settings > Models). --with-model-cache bakes the file in again for an
 # offline-only image.
-if [ "$SKIP_OLLAMA" -eq 1 ]; then
-  log "WARNING: --skip-ollama given; the ISO will not ship Ollama (debug build only)"
-else
+if [ "$OLLAMA_BAKED" -eq 1 ]; then
   log "installing Ollama (CPU path, Section 4)"
   run chroot "$ROOTFS" bash -lc 'curl -fsSL https://ollama.com/install.sh | sh'
 
@@ -569,6 +603,8 @@ EOF
   if [ "$BAKE_MODEL" -eq 1 ]; then
     log "OLLAMA_MODEL=ok"
   fi
+else
+  log "OLLAMA_BAKED=0 (the Setup Wizard installs Ollama, then the model, on first run)"
 fi
 
 # ------------------------------------------------------------------- cleanup --
@@ -731,8 +767,9 @@ rm -rf -- "$ROOTFS"
   echo "base ISO:  $(basename -- "$BASE_ISO") ($BASE_SHA256)"
   echo "output ISO: $(basename -- "$OUTPUT_ISO") ($iso_size bytes)"
   echo "volume ID: $VOLID"
-  echo "hermes skeleton: $([ "$SKIP_HERMES" -eq 1 ] && echo 'SKIPPED (debug)' || echo "$HERMES_SKEL")"
-  echo "local model: $([ "$SKIP_OLLAMA" -eq 1 ] && echo 'SKIPPED (debug)' \
+  echo "hermes skeleton: $([ "$HERMES_BAKED" -eq 1 ] && echo "baked ($HERMES_SKEL)" || echo 'deferred: lumos-install-hermes')"
+  echo "ollama: $([ "$OLLAMA_BAKED" -eq 1 ] && echo 'baked' || echo 'deferred: lumos-install-hermes')"
+  echo "local model: $([ "$OLLAMA_BAKED" -eq 0 ] && echo 'deferred: lumos-install-hermes' \
     || { [ "$BAKE_MODEL" -eq 1 ] && echo "$OLLAMA_MODEL" || echo "deferred: wizard pulls $OLLAMA_MODEL"; })"
   echo "hermes browser: $([ "$HERMES_BROWSER" -eq 1 ] && echo 'installed' || echo 'skipped (--skip-browser)')"
   echo "test hooks: $TEST_HOOKS"

@@ -76,6 +76,7 @@ jobs:
             git \
             qemu-system-x86 \
             qemu-utils \
+            zstd \
             ovmf
           # Deliberately NOT installed: cubic. There is no `cubic` package in the
           # Ubuntu archive and it is GUI-only, so it cannot run headless.
@@ -122,6 +123,10 @@ jobs:
           echo "Base ISO verified against pinned hash and published SHA256SUMS."
 
       # --- Section 12, step 5 ------------------------------------------------
+      # The image carries Xubuntu, the desktop layer and the LumOS layer. Hermes,
+      # Ollama and the local model are installed by the Setup Wizard on first run
+      # through /usr/local/lib/lumos/lumos-install-hermes, so a rebuild is only
+      # needed for OS patches or changes to this layer.
       - name: Build LumOS ISO
         run: |
           set -euo pipefail
@@ -141,14 +146,14 @@ jobs:
           grep -E '^(WIZARD_AUTOSTART|WIZARD_SELFTEST_UNIT|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|HERMES_BROWSER|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SLIM|SIZE|MEASURED_ISO_BYTES|new squashfs layer)' \
             BUILD-LOG.txt || true
           for marker in WIZARD_AUTOSTART=enabled LUMOS_WIZARD_SCRIPT=ok \
-                        LUMOS_SKILLS=35 LUMOS_WALLPAPERS=6 \
+                        LUMOS_INSTALLER=ok LUMOS_SKILLS=35 LUMOS_WALLPAPERS=6 \
                         WIZARD_SELFTEST_UNIT=enabled; do
             if ! grep -q "$marker" BUILD-LOG.txt 2>/dev/null; then
               echo "::error::$marker is missing from BUILD-LOG.txt: the lumos/ layer did not reach the image."
               exit 1
             fi
           done
-          echo "LumOS layer present: wizard installed and enabled, 35 skills, 6 wallpapers."
+          echo "LumOS layer present: wizard + network installer installed, 35 skills, 6 wallpapers."
 
       # --- Section 12, step 7 ------------------------------------------------
       - name: QEMU smoke test (3 GB RAM, KVM where available)
@@ -336,6 +341,41 @@ jobs:
           fi
           echo "PASS: 10 wizard screenshots captured from the running image"
 
+          # The image does not ship Hermes: the guest runs the real installer
+          # against a local fixture, so download -> hash -> run -> verify -> record
+          # is proven on a machine with no network at all.
+          if grep -q 'WIZARD_SELFTEST_INSTALLER=ok' qemu-wizard-serial.clean.log; then
+            echo "PASS: lumos-install-hermes installed the fixture agent end to end"
+          else
+            echo "::error::the Hermes network installer did not complete in the guest."
+            grep 'WIZARD_SELFTEST_INSTALLER' qemu-wizard-serial.clean.log || true
+            exit 1
+          fi
+
+      # The offline path for a laptop with no connection: the wizard's
+      # "Install from file..." button takes this archive. It is a separate
+      # artifact, so the ISO itself stays without a baked agent.
+      - name: Build the offline Hermes bundle
+        id: hermes-bundle
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sudo bash scripts/build-hermes-bundle.sh --out bundle
+          ls -l bundle
+
+      - name: Upload the offline Hermes bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumos-hermes-bundle
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            bundle/hermes-skel.tar.zst
+            bundle/hermes-skel.tar.zst.sha256
+            bundle/BUNDLE.txt
+            BUNDLE-LOG.txt
+
       - name: Upload Setup Wizard screenshots and report
         if: always()
         uses: actions/upload-artifact@v4
@@ -458,5 +498,17 @@ jobs:
             SHA256SUMS \
             JOIN.txt \
             --clobber
+
+          # The offline agent bundle is optional: a failed bundle build must not
+          # stop a release whose image is already built and tested.
+          if [ -f bundle/hermes-skel.tar.zst ]; then
+            gh release upload "$tag" \
+              bundle/hermes-skel.tar.zst \
+              bundle/hermes-skel.tar.zst.sha256 \
+              bundle/BUNDLE.txt \
+              --clobber
+          else
+            echo "::warning::no offline Hermes bundle was built; the release has no offline agent path."
+          fi
 
           gh release view "$tag" --json assets --jq '.assets[] | "\(.name) \(.size) bytes"'
