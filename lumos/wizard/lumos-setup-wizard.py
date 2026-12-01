@@ -388,9 +388,9 @@ class Backdrop(Gtk.DrawingArea):
                     gradient.add_color_stop_rgba(0.5, 0.05, 0.08, 0.13, 0.93)
                     gradient.add_color_stop_rgba(1.0, 0.04, 0.06, 0.11, 0.96)
                 else:
-                    gradient.add_color_stop_rgba(0.0, 0.94, 0.96, 0.99, 0.90)
-                    gradient.add_color_stop_rgba(0.5, 0.91, 0.94, 0.98, 0.93)
-                    gradient.add_color_stop_rgba(1.0, 0.93, 0.95, 0.99, 0.96)
+                    gradient.add_color_stop_rgba(0.0, 0.94, 0.96, 0.99, 0.80)
+                    gradient.add_color_stop_rgba(0.5, 0.91, 0.94, 0.98, 0.86)
+                    gradient.add_color_stop_rgba(1.0, 0.93, 0.95, 0.99, 0.92)
                 cr.set_source(gradient)
                 cr.rectangle(0, 0, width, height)
                 cr.fill()
@@ -545,15 +545,19 @@ class Wizard(Gtk.Window):
                 except Exception as exc:
                     log("! CSS %s failed: %s" % (path, exc))
 
-    def apply_theme_class(self):
+    def set_dark(self, dark):
+        """One switch for the stylesheet class and the backdrop wash, so the two
+        can never disagree (a dark stylesheet over a light wash hides the text)."""
         context = self.get_style_context()
         context.remove_class("lumos-dark")
-        dark = self.state.get("theme") == "Dark"
         if dark:
             context.add_class("lumos-dark")
         if getattr(self, "backdrop", None) is not None:
-            self.backdrop.dark = dark
+            self.backdrop.dark = bool(dark)
             self.backdrop.queue_draw()
+
+    def apply_theme_class(self):
+        self.set_dark(self.state.get("theme") == "Dark")
 
     # -- page helpers -------------------------------------------------------
 
@@ -685,8 +689,14 @@ class Wizard(Gtk.Window):
 
     @property
     def scroll(self):
-        """The ScrolledWindow of the visible screen (the selftest reads it)."""
-        return self.stack.get_visible_child()
+        """The ScrolledWindow of the screen the state points at.
+
+        Deliberately not Gtk.Stack.get_visible_child(): during a slide that
+        still returns the outgoing page, and the selftest reads the page title
+        through this property.
+        """
+        scroller = self.pages.get(str(self.state.get("screen", 0)))
+        return scroller if scroller is not None else self.stack.get_visible_child()
 
     def build_screen(self, index):
         self.build_index = index
@@ -703,6 +713,10 @@ class Wizard(Gtk.Window):
         scroller.add(page)
         self.pages[str(index)] = scroller
         self.stack.add_named(scroller, str(index))
+        # Show the page subtree, never the stack: gtk_widget_show_all() on a
+        # GtkStack makes every child visible and the visible-child switch stops
+        # working, which is exactly how a wizard shows the wrong page.
+        scroller.show_all()
 
     def show_screen(self, index):
         index = max(0, min(self.screens - 1, index))
@@ -713,7 +727,6 @@ class Wizard(Gtk.Window):
             self.build_screen(index)
         self.widgets = self.screen_widgets.get(index, {})
         self.stack.set_visible_child_name(name)
-        self.stack.show_all()
 
         self.back_button.set_sensitive(index > 0 and not self.busy)
         self.skip_button.set_sensitive(index < self.screens - 1 and not self.busy)
@@ -746,8 +759,8 @@ class Wizard(Gtk.Window):
         scroller.add(page)
         self.pages[name] = scroller
         self.stack.add_named(scroller, name)
+        scroller.show_all()
         self.stack.set_visible_child_name(name)
-        self.stack.show_all()
 
     def save(self):
         try:
@@ -813,10 +826,7 @@ class Wizard(Gtk.Window):
             "here leaves the machine unless you ask it to.",
             ["Private by default", "Works offline", "Yours to keep"],
         )
-        self.card(
-            self.labelled("Language", self.combo("language", LANGUAGES, self.state["language"])),
-            title="Language",
-        )
+        self.card(self.combo("language", LANGUAGES, self.state["language"]), title="Language")
         self.card(
             self.switch_row("Big text", self.switch("a11y_big",
                             self.state["accessibility"]["big_text"])),
@@ -1010,6 +1020,7 @@ class Wizard(Gtk.Window):
         self.hermes_version.get_style_context().add_class("lumos-footnote")
         self.doctor_button = Gtk.Button(label="Run Hermes Doctor again")
         self.doctor_button.get_style_context().add_class("lumos-secondary")
+        self.doctor_button.set_halign(Gtk.Align.START)
         self.doctor_button.connect("clicked", lambda *_: self.run_doctor())
         self.card(self.hermes_status, self.hermes_version, self.doctor_button,
                   title="Hermes status")
@@ -1023,8 +1034,12 @@ class Wizard(Gtk.Window):
         self.install_progress = Gtk.ProgressBar()
         self.install_progress.set_show_text(False)
         self.install_progress.set_fraction(0.0)
+        # Hidden until a download actually starts: an idle bar reads as a rule.
+        self.install_progress.set_no_show_all(True)
+        self.install_progress.hide()
         self.install_button = Gtk.Button(label="Download and install Hermes")
         self.install_button.get_style_context().add_class("lumos-primary")
+        self.install_button.set_halign(Gtk.Align.START)
         self.install_button.connect("clicked", lambda *_: self.install_hermes())
         self.install_file_button = Gtk.Button(label="Install from file...")
         self.install_file_button.get_style_context().add_class("lumos-secondary")
@@ -1127,6 +1142,7 @@ class Wizard(Gtk.Window):
         self.install_busy = True
         self.install_button.set_sensitive(False)
         self.install_file_button.set_sensitive(False)
+        self.install_progress.show()
         self.install_progress.set_fraction(0.02)
         self.install_state.set_text("Starting the installer (this asks for your password)...")
         GLib.timeout_add(700, self.poll_install_status)
@@ -1280,8 +1296,11 @@ class Wizard(Gtk.Window):
         self.model_progress = Gtk.ProgressBar()
         self.model_progress.set_show_text(False)
         self.model_progress.set_fraction(0.0)
+        self.model_progress.set_no_show_all(True)
+        self.model_progress.hide()
         self.model_button = Gtk.Button(label="Download Qwen 3.5 0.8B now (~533 MB)")
         self.model_button.get_style_context().add_class("lumos-secondary")
+        self.model_button.set_halign(Gtk.Align.START)
         self.model_button.connect("clicked", lambda *_: self.download_local_model())
         self.card(
             self.labelled("Local model", self.combo("local_model", LOCAL_MODELS,
@@ -1350,6 +1369,7 @@ class Wizard(Gtk.Window):
             return
         self.model_busy = True
         self.model_button.set_sensitive(False)
+        self.model_progress.show()
         self.model_progress.set_fraction(0.02)
         self.model_state.set_text("Downloading Qwen 3.5 0.8B... this can take a few minutes.")
         self.status_label.set_text("You can keep going; setup does not wait for the download.")
@@ -1988,7 +2008,7 @@ def selftest(outdir, until=None, expect=None):
     # One dark-theme pass, so a broken dark stylesheet is visible in CI instead
     # of only on a user's laptop.
     dark_ok = True
-    window.get_style_context().add_class("lumos-dark")
+    window.set_dark(True)
     for index in (0, 5):
         window.show_screen(index)
         pump(0.8)
@@ -1996,7 +2016,7 @@ def selftest(outdir, until=None, expect=None):
         size, colours = capture_screen(window, path)
         if size <= 5000 or colours < MIN_SCREEN_COLOURS:
             dark_ok = False
-    window.get_style_context().remove_class("lumos-dark")
+    window.set_dark(False)
     selftest_say(report, "WIZARD_SELFTEST_DARK=%s" % ("ok" if dark_ok else "failed"))
 
     window.show_screen(resume)
