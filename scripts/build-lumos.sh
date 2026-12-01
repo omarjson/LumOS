@@ -535,7 +535,10 @@ EOF
   else
     # The daemon writes the pull as the ollama user, so the store must exist and
     # be owned by it even when it ships empty.
-    install -d -o ollama -g ollama -m 0755 "$ROOTFS$OLLAMA_MODELS_DIR"
+    # -o/-g are resolved inside the image: the host has no ollama user, and the
+    # installer creates that account during the chroot step above.
+    chroot "$ROOTFS" install -d -o ollama -g ollama -m 0755 "$OLLAMA_MODELS_DIR" \
+      || die "could not create $OLLAMA_MODELS_DIR for the ollama user"
     log "OLLAMA_MODEL_CACHE=deferred (wizard pulls $OLLAMA_MODEL on first run; --with-model-cache bakes it)"
   fi
 
