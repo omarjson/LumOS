@@ -61,6 +61,16 @@ LOCAL_MODELS = [
     "Qwen 3.5 4B",
     "Custom local path",
 ]
+# The image ships Ollama with an empty model store: the Q4_K_M file is ~700 MB of
+# almost incompressible data, so it is pulled here on first run instead of being
+# baked into the ISO. The file names are the ones Ollama itself uses, and the
+# fallback mirrors the build script's.
+OLLAMA_MODEL = "hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M"
+OLLAMA_MODEL_FALLBACK = "hf.co/mradermacher/Qwen3.5-0.8B-Base-GGUF:Q4_K_M"
+OLLAMA_MODELS_DIR = "/usr/share/ollama/.ollama/models"
+# A real Qwen 0.8B Q4_K_M pull is ~700 MB on disk; anything this small is a
+# manifest or an empty directory, not the weights.
+MODEL_READY_BYTES = 100 * 1024 * 1024
 THEMES = ["Light", "Dark", "Auto"]
 BACKUP_DESTINATIONS = ["USB drive", "Local folder", "Google Drive", "Later"]
 COMPRESSION = ["None", "Fast", "High", "Ultra (slowest, smallest)"]
@@ -157,6 +167,18 @@ def has_internet():
         except OSError:
             continue
     return False
+
+
+def local_model_bytes():
+    """Bytes of model weights in Ollama's store (0 when nothing is pulled yet)."""
+    total = 0
+    for root, _dirs, files in os.walk(OLLAMA_MODELS_DIR):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                continue
+    return total
 
 
 def load_skill_manifest():
@@ -750,10 +772,26 @@ class Wizard(Gtk.Window):
             "but needs internet. Auto is the default: local offline, cloud for "
             "hard tasks only when you allow it.",
         )
+        # The weights are not in the image (Section 4: 700 MB the ISO does not
+        # need to carry); this is where they arrive. Skipping is safe: Buddy then
+        # says a local model is not downloaded yet and Settings > Models can
+        # finish it later, exactly like any other optional download.
+        model_bytes = local_model_bytes()
+        self.model_state = Gtk.Label(
+            label=("Local model: ready on this laptop." if model_bytes >= MODEL_READY_BYTES else
+                   "Local model: not downloaded yet. It is left out of the image to "
+                   "keep the ISO small, so pull it once here (or in Settings > Models)."),
+            xalign=0,
+        )
+        self.model_download = Gtk.Button(label="Download Qwen 3.5 0.8B now (~533 MB)")
+        self.model_download.set_sensitive(model_bytes < MODEL_READY_BYTES)
+        self.model_download.connect("clicked", lambda *_: self.download_local_model())
         self.card(
             self.labelled("Local model", self.combo("local_model", LOCAL_MODELS, self.state["model"]["local"])),
             Gtk.Label(label="0.8B is ~533 MB and fits a 3 GB laptop. 2B and 4B are "
-                            "smarter but need more RAM and are not baked in.", xalign=0),
+                            "smarter but need more RAM and more disk.", xalign=0),
+            self.model_state,
+            self.model_download,
             title="Local (on device, private)",
         )
         self.offline_label = Gtk.Label(
@@ -774,6 +812,44 @@ class Wizard(Gtk.Window):
         self.card(self.radio_group("mode", ["Prefer Local", "Prefer Cloud", "Auto"],
                                   self.state["model"]["mode"]), title="Mode")
         return page
+
+    def download_local_model(self):
+        if not has_internet():
+            self.model_state.set_text(
+                "No internet yet. Connect and press Download again, or pick Cloud "
+                "and pull the local model later in Settings > Models.")
+            return
+        self.model_download.set_sensitive(False)
+        self.model_state.set_text("Downloading Qwen 3.5 0.8B... this can take a few minutes.")
+        self.status_label.set_text("You can keep going; Setup does not wait for the download.")
+
+        def work():
+            # The daemon owns the store and writes the pull, so starting the unit
+            # is enough; a pull from here only talks to 127.0.0.1:11434.
+            run(["systemctl", "start", "ollama"], timeout=90)
+            rc, out = run(["ollama", "pull", OLLAMA_MODEL], timeout=1800)
+            if rc != 0:
+                log("primary model pull failed; trying the fallback mirror")
+                rc, out = run(["ollama", "pull", OLLAMA_MODEL_FALLBACK], timeout=1800)
+            GLib.idle_add(self.show_model_download, rc, out)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_model_download(self, rc, output):
+        if rc == 0 and local_model_bytes() >= MODEL_READY_BYTES:
+            self.model_state.set_text(
+                "Local model ready: Qwen 3.5 0.8B answers offline from now on.")
+            self.state["model"]["local_cache"] = "ready"
+            self.status_label.set_text("")
+        else:
+            last = (output.strip().splitlines() or ["no details"])[-1][:160]
+            self.model_state.set_text(
+                "The download did not finish (%s). Retry, skip, or use Cloud; "
+                "Settings > Models can finish it later." % last)
+            self.model_download.set_sensitive(True)
+            self.state["model"]["local_cache"] = "pending"
+        self.save()
+        return False
 
     def test_cloud(self):
         provider = self.widgets["cloud_provider"].get_active_text() or ""

@@ -39,8 +39,10 @@ State is per user in `~/.lumos/` (`setup-state.json`, `setup.log`,
 not a second skill tree. The wizard resumes at the screen it saved, and skips
 itself when it is launched from the live medium rather than an installed system.
 
-Hermes and Ollama are baked in from the network at build time, as Section 3 and
-Section 4 require.
+Hermes is baked in from the network at build time, as Section 3 requires. Ollama
+is installed with an empty model store: the Setup Wizard pulls the local weights
+on first run (see Size), so the ISO does not carry ~700 MB the user may never
+load. `--with-model-cache` bakes the model in for an offline-only image.
 
 ## What a run does
 
@@ -75,9 +77,10 @@ The nine steps below are Section 12, in order.
    wallpapers, install the Hermes
    skeleton with `HERMES_HOME=INSTALL_DIR=/opt/lumos/hermes-skel` and
    `--skip-browser` (see Size), verify
-   `hermes --help`/`hermes doctor`, install Ollama, pull
-   `hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` into
-   `/usr/share/ollama/.ollama/models`, set a 30 s keep-alive, delete Ollama's
+   `hermes --help`/`hermes doctor`, install Ollama with an empty
+   `/usr/share/ollama/.ollama/models` (the wizard pulls
+   `hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` on first run; `--with-model-cache`
+   bakes it), set a 30 s keep-alive, delete Ollama's
    CUDA/ROCm/oneAPI runners if the tarball ships them (Section 4 is CPU-only),
    then slim (apt autoremove, docs sans copyright, man pages, snapd/fontconfig
    caches), clean apt, repack
@@ -155,9 +158,16 @@ This image is as small as the pinned base and the mandatory payload allow:
 | Layer | Roughly |
 | --- | --- |
 | untouched Xubuntu 24.04.3 payload (both live layers stay in place) | 3.5 GiB |
-| Hermes runtime (uv, Python, Node, ffmpeg) | ~2.5 GiB |
-| Qwen 3.5 0.8B Q4_K_M model cache | 0.7 GiB |
+| Hermes runtime (uv, Python, Node, ffmpeg, agent checkout) | ~2.2 GiB |
+| Ollama runtime, empty model store | ~0.4 GiB |
 | LumOS layer (wizard, 35 skills, wallpapers, CSS) | < 1 MiB |
+| Qwen 3.5 0.8B Q4_K_M weights | 0.7 GiB, **not in the image** by default |
+
+Why Hermes is the biggest line item: the official installer is an agent runtime,
+not a script. A fresh skeleton is 2.4 GiB, mostly `tools/` (FFmpeg 438 MB,
+Python 3.14 247 MB, Node 217 MB, pnpm, uv, ripgrep), the Python environment it
+runs in (339 MB), the agent checkout with its git history for `hermes update`
+(913 MB, of which `node_modules` 323 MB and `.git` 310 MB) and a 22 MB uv cache.
 
 Size levers that are on by default:
 
@@ -167,15 +177,26 @@ Size levers that are on by default:
   `hermes pm install chromium`. `--with-hermes-browser` restores the old
   behaviour.
 * Hermes bytecode caches, package-manager caches and install logs are pruned at
-  build time.
+  build time, then a second pass drops what a read-only appliance never runs:
+  the upstream test suite, the docs website, the FFmpeg download already
+  extracted next to it, `ffplay` (147 MB; Hermes calls `ffmpeg` and `ffprobe`)
+  and Node's 60 MB of C headers. `hermes --help` and `hermes doctor` run on the
+  pruned tree in the same build, so a missing runtime file fails the job.
+* The local model is not baked in. The Q4_K_M file is 0.7 GiB of nearly
+  incompressible data - the single largest accessible cut - so the wizard's
+  Models screen pulls it on first run (skippable, retried from Settings >
+  Models). `--with-model-cache` restores the baked file for offline images.
 * apt autoremove, docs (copyright kept), man pages and caches are stripped
   before the squashfs is written.
 * `mksquashfs -comp xz -Xbcj x86 -Xdict-size 100% -no-exports`: x86 branch
   filtering plus a full 1 MiB dictionary on top of the 1 MiB block size.
 
 The absolute floor is not ~2 GB: the base ISO itself is 4.0 GiB of Xubuntu, and
-Section 2 pins it. A ~2 GB image would need a different base and a spec change,
-not a build flag.
+Section 2 pins it; that payload is Xubuntu's own, and Section 13 requires the
+image to still be an updatable Xubuntu LTS. A ~2 GB image would need a different
+base and a spec change, not a build flag. Compression is also near its limit:
+the remastered layer holds already-compressed data (GGUF weights, `.so` files,
+wheel contents), which is why xz BCJ buys single-digit percentages, not half.
 
 ## Triggering a build
 

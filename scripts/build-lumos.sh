@@ -23,7 +23,9 @@
 #   --serial-console   add console=ttyS0 to the ISO boot entries so CI can
 #                      assert on the QEMU serial log (harmless on hardware)
 #   --skip-hermes      DEBUG ONLY: do not bake the Hermes skeleton
-#   --skip-ollama      DEBUG ONLY: do not bake Ollama or the local model
+#   --with-model-cache bake the Qwen 3.5 0.8B weights into the image (offline-
+#                      only image, ~700 MB bigger; default is a wizard pull)
+#   --skip-ollama      DEBUG ONLY: do not install Ollama at all
 #   --with-hermes-browser
 #                      also install Hermes' Playwright Chromium (~0.5 GiB).
 #                      Off by default: the image is as small as it can be.
@@ -32,7 +34,8 @@
 #   -h, --help         this text
 #
 # The debug skips exist so a broken network step can be isolated; a release
-# build must not use them (Section 3 and Section 4 make both mandatory).
+# build must not use them (Section 3 makes Hermes mandatory). The local model is
+# pulled by the Setup Wizard on first run unless --with-model-cache is given.
 
 set -Eeuo pipefail
 
@@ -64,6 +67,7 @@ LOG_FILE="$REPO_ROOT/BUILD-LOG.txt"
 SERIAL_CONSOLE=0
 SKIP_HERMES=0
 SKIP_OLLAMA=0
+BAKE_MODEL=0
 TEST_HOOKS=0
 # The biggest single size lever after the base payload: Hermes' Playwright
 # Chromium download. LumOS ships the brain, not a second browser (the image
@@ -146,6 +150,8 @@ while [ $# -gt 0 ]; do
     --serial-console) SERIAL_CONSOLE=1; shift ;;
     --skip-hermes) SKIP_HERMES=1; shift ;;
     --skip-ollama) SKIP_OLLAMA=1; shift ;;
+    --with-model-cache) BAKE_MODEL=1; shift ;;
+    --no-model-cache) BAKE_MODEL=0; shift ;;
     --with-hermes-browser) HERMES_BROWSER=1; shift ;;
     --test-hooks) TEST_HOOKS=1; shift ;;
     -h|--help) usage 0 ;;
@@ -427,7 +433,28 @@ else
        -o -name '.DS_Store' \) -delete 2>/dev/null || true
   hermes_prune_after="$(du -sx --block-size=1 "$ROOTFS$HERMES_SKEL" | cut -f1)"
   log "SIZE hermes caches pruned $(( (hermes_prune_before - hermes_prune_after) / 1024 / 1024 )) MB"
-  log "SIZE hermes-skel $(du -sh -- "$ROOTFS$HERMES_SKEL" | cut -f1) after bytecode and cache prune"
+
+  # Second pass: developer material a read-only appliance never runs. The
+  # installer unpacks the upstream checkout (test suite, docs site, a git
+  # history for `hermes update`) plus a full FFmpeg build and Node headers.
+  # Everything dropped here is either a build/test artifact or an archive that
+  # is already extracted next to it, so no runtime path changes - `hermes --help`
+  # and `hermes doctor` below verify the result on the real tree.
+  hermes_prune2_before="$(du -sx --block-size=1 "$ROOTFS$HERMES_SKEL" | cut -f1)"
+  rm -rf -- "$ROOTFS$HERMES_SKEL/hermes-agent/tests" \
+            "$ROOTFS$HERMES_SKEL/hermes-agent/website"
+  # The fetched tool archive is extracted into tools/; the tarball is dead weight.
+  find "$ROOTFS$HERMES_SKEL/tools" -maxdepth 1 -type d -name 'fetch-*' \
+    -prune -exec rm -rf -- {} + 2>/dev/null || true
+  # ffplay is a 147 MB SDL player; Hermes calls ffmpeg and ffprobe only.
+  find "$ROOTFS$HERMES_SKEL/tools" -maxdepth 3 -type f -name ffplay -delete 2>/dev/null || true
+  # Node C headers (60 MB) are for compiling native addons, never done at runtime;
+  # node-gyp fetches its own headers when a user really installs one.
+  find "$ROOTFS$HERMES_SKEL/tools" -maxdepth 2 -type d -name 'node-*' \
+    -prune -exec sh -c 'rm -rf -- "$1/include"' sh {} \; 2>/dev/null || true
+  hermes_prune2_after="$(du -sx --block-size=1 "$ROOTFS$HERMES_SKEL" | cut -f1)"
+  log "SIZE hermes developer material pruned $(( (hermes_prune2_before - hermes_prune2_after) / 1024 / 1024 )) MB"
+  log "SIZE hermes-skel $(du -sh -- "$ROOTFS$HERMES_SKEL" | cut -f1) after bytecode, cache and developer prune"
   {
     echo "hermes skeleton breakdown (depth 1, then depth 2):"
     du -xhd1 -- "$ROOTFS$HERMES_SKEL" 2>/dev/null | sort -h | tail -12
@@ -453,8 +480,14 @@ else
 fi
 
 # ---------------------------------------------------------- Ollama + model --
+# Section 4 asks for baked weights so first use works offline; the Q4_K_M file
+# is also ~700 MB of nearly incompressible data, the largest lever left after
+# Hermes itself. v1 therefore ships Ollama with an empty model store and the
+# Setup Wizard pulls Qwen 3.5 0.8B on first run (Screen 5, skippable, retried
+# from Settings > Models). --with-model-cache bakes the file in again for an
+# offline-only image.
 if [ "$SKIP_OLLAMA" -eq 1 ]; then
-  log "WARNING: --skip-ollama given; the ISO will not ship a local model (debug build only)"
+  log "WARNING: --skip-ollama given; the ISO will not ship Ollama (debug build only)"
 else
   log "installing Ollama (CPU path, Section 4)"
   run chroot "$ROOTFS" bash -lc 'curl -fsSL https://ollama.com/install.sh | sh'
@@ -470,33 +503,41 @@ Environment="OLLAMA_MAX_LOADED_MODELS=1"
 Environment="OLLAMA_NUM_PARALLEL=1"
 EOF
 
-  log "pulling $OLLAMA_MODEL into $OLLAMA_MODELS_DIR"
-  chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" \
-    ollama serve >>"$LOG_FILE" 2>&1 &
-  ollama_pid=$!
+  if [ "$BAKE_MODEL" -eq 1 ]; then
+    log "pulling $OLLAMA_MODEL into $OLLAMA_MODELS_DIR"
+    chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" \
+      ollama serve >>"$LOG_FILE" 2>&1 &
+    ollama_pid=$!
 
-  ready=0
-  for _ in $(seq 1 60); do
-    if curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
-      ready=1
-      break
+    ready=0
+    for _ in $(seq 1 60); do
+      if curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      sleep 2
+    done
+    [ "$ready" -eq 1 ] || { kill "$ollama_pid" 2>/dev/null || true; die "Ollama server did not answer on 127.0.0.1:11434"; }
+
+    if ! run chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL"; then
+      log "WARNING: $OLLAMA_MODEL failed to pull, trying $OLLAMA_MODEL_FALLBACK"
+      run chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL_FALLBACK" \
+        || { kill "$ollama_pid" 2>/dev/null || true; die "could not bake a Qwen 3.5 0.8B Q4_K_M model (Section 4)"; }
     fi
-    sleep 2
-  done
-  [ "$ready" -eq 1 ] || { kill "$ollama_pid" 2>/dev/null || true; die "Ollama server did not answer on 127.0.0.1:11434"; }
 
-  if ! run chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL"; then
-    log "WARNING: $OLLAMA_MODEL failed to pull, trying $OLLAMA_MODEL_FALLBACK"
-    run chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL_FALLBACK" \
-      || { kill "$ollama_pid" 2>/dev/null || true; die "could not bake a Qwen 3.5 0.8B Q4_K_M model (Section 4)"; }
+    run chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama list
+    kill "$ollama_pid" 2>/dev/null || true
+    wait "$ollama_pid" 2>/dev/null || true
+    unset ollama_pid
+
+    [ -d "$ROOTFS$OLLAMA_MODELS_DIR" ] || die "Ollama model directory is missing after pull"
+    log "OLLAMA_MODEL_CACHE=baked"
+  else
+    # The daemon writes the pull as the ollama user, so the store must exist and
+    # be owned by it even when it ships empty.
+    install -d -o ollama -g ollama -m 0755 "$ROOTFS$OLLAMA_MODELS_DIR"
+    log "OLLAMA_MODEL_CACHE=deferred (wizard pulls $OLLAMA_MODEL on first run; --with-model-cache bakes it)"
   fi
-
-  run chroot "$ROOTFS" env HOME=/root OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama list
-  kill "$ollama_pid" 2>/dev/null || true
-  wait "$ollama_pid" 2>/dev/null || true
-  unset ollama_pid
-
-  [ -d "$ROOTFS$OLLAMA_MODELS_DIR" ] || die "Ollama model directory is missing after pull"
 
   # Section 4: CPU-only inference. When Ollama's tarball ships CUDA, ROCm or
   # oneAPI runners (some versions do, some do not), they are dead weight on the
@@ -522,7 +563,9 @@ EOF
     log "WARNING: ollama --version failed after pruning the GPU runners; see the log"
   fi
 
-  log "OLLAMA_MODEL=ok"
+  if [ "$BAKE_MODEL" -eq 1 ]; then
+    log "OLLAMA_MODEL=ok"
+  fi
 fi
 
 # ------------------------------------------------------------------- cleanup --
@@ -686,7 +729,8 @@ rm -rf -- "$ROOTFS"
   echo "output ISO: $(basename -- "$OUTPUT_ISO") ($iso_size bytes)"
   echo "volume ID: $VOLID"
   echo "hermes skeleton: $([ "$SKIP_HERMES" -eq 1 ] && echo 'SKIPPED (debug)' || echo "$HERMES_SKEL")"
-  echo "local model: $([ "$SKIP_OLLAMA" -eq 1 ] && echo 'SKIPPED (debug)' || echo "$OLLAMA_MODEL")"
+  echo "local model: $([ "$SKIP_OLLAMA" -eq 1 ] && echo 'SKIPPED (debug)' \
+    || { [ "$BAKE_MODEL" -eq 1 ] && echo "$OLLAMA_MODEL" || echo "deferred: wizard pulls $OLLAMA_MODEL"; })"
   echo "hermes browser: $([ "$HERMES_BROWSER" -eq 1 ] && echo 'installed' || echo 'skipped (--skip-browser)')"
   echo "test hooks: $TEST_HOOKS"
   echo "serial console: $SERIAL_CONSOLE"
