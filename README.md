@@ -12,8 +12,8 @@ desktop.
   `hermes doctor` and `hermes gateway` stay Hermes.
 - **Models:** Qwen 3.5 0.8B Q4_K_M locally through Ollama, CPU-only, short
   keep-alive; any cloud provider through Hermes when you allow it.
-- **Size:** the ISO carries the OS and the LumOS layer only. The agent, the
-  runtime and the weights are installed over the network on first run, so the
+- **Size:** 4.2 GB, the ISO carries the OS and the LumOS layer only. The agent,
+  the runtime and the weights are installed over the network on first run, so the
   image only changes when the OS or this layer changes.
 
 The build spec is [`LumOS-AI-Agent-Prompt.md`](LumOS-AI-Agent-Prompt.md); the
@@ -83,10 +83,20 @@ this layer.
 ## Screenshots
 
 Every build runs the Setup Wizard for real in QEMU, drives all ten screens,
-captures each one at 1024x600 and reboots the guest to prove it resumes on the
-right screen. The PNGs are the **lumos-wizard-selftest** artifact of the latest
-[Actions run](../../actions/workflows/build-lumos.yml); committed copies live in
-`docs/screenshots/` once a run's artifact has been downloaded.
+captures each one at 1024x600 and reboots the guest to prove setup resumes on the
+right screen. These are from that run, not a mockup:
+
+| | |
+| --- | --- |
+| ![Welcome](docs/screenshots/wizard-screen-00.png) | ![Wi-Fi and updates](docs/screenshots/wizard-screen-01.png) |
+| ![Profiles](docs/screenshots/wizard-screen-02.png) | ![Hermes brain](docs/screenshots/wizard-screen-03.png) |
+| ![Pick your brain](docs/screenshots/wizard-screen-05.png) | ![Playful and appearance](docs/screenshots/wizard-screen-07.png) |
+
+![Dark mode](docs/screenshots/wizard-dark-00.png)
+
+The rest, including the summary screen and the dark pass, are in
+[`docs/screenshots/`](docs/screenshots) and in the **lumos-wizard-selftest**
+artifact of every [Actions run](../../actions/workflows/build-lumos.yml).
 
 ## Hardware
 
