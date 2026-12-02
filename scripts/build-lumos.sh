@@ -438,6 +438,9 @@ HERMES_INSTALLER_URL=file://$fixture
 HERMES_INSTALLER_SHA256=$fixture_sha
 HERMES_INSTALLER_BYTES=$fixture_bytes
 LUMOS_PREFLIGHT_NET=0
+# A live guest keeps /opt on a small overlay; the fixture is 208 bytes, so the
+# laptop-sized disk requirement would reject a download that is fine here.
+LUMOS_FREE_MB_REQUIRED=0
 LUMOS_TEST_INSTALLER=1
 EOF
   log "LUMOS_INSTALLER_FIXTURE=ok sha256=$fixture_sha"

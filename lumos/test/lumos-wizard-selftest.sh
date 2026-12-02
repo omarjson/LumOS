@@ -121,7 +121,7 @@ if [ -x "$HELPER" ] && [ -r /etc/lumos/install.conf ]; then
 
   # 2. A full disk is reported before a byte is downloaded.
   cp /etc/lumos/install.conf /tmp/lumos-no-space.conf
-  printf 'LUMOS_MIN_FREE_MB=99999999\n' >>/tmp/lumos-no-space.conf
+  printf 'LUMOS_FREE_MB_REQUIRED=99999999\n' >>/tmp/lumos-no-space.conf
   if "$HELPER" --component hermes --preflight --conf /tmp/lumos-no-space.conf \
        >>"$SHARE/installer.log" 2>&1; then
     say "WIZARD_SELFTEST_PREFLIGHT=failed"

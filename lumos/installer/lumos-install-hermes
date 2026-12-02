@@ -70,7 +70,9 @@ OLLAMA_MODEL_FALLBACK=hf.co/mradermacher/Qwen3.5-0.8B-Base-GGUF:Q4_K_M
 OLLAMA_MODELS_DIR=/usr/share/ollama/.ollama/models
 
 # Free space each component needs, in MB, on both the download filesystem and
-# the install filesystem. Headroom is added on top by preflight_space.
+# the install filesystem. Headroom is added on top by preflight_space unless
+# LUMOS_FREE_MB_REQUIRED sets an absolute requirement (the CI fixture does, so
+# a live guest with a small overlay is not judged by a laptop's disk).
 NEED_HERMES_MB=9000
 NEED_OLLAMA_MB=4000
 NEED_MODEL_MB=1500
@@ -225,11 +227,12 @@ free_mb() {
 # with headroom, before a byte is downloaded.
 preflight_space() {
   need=$1
-  if [ -n "${LUMOS_MIN_FREE_MB:-}" ] && [ "$LUMOS_MIN_FREE_MB" -gt "$need" ] 2>/dev/null; then
-    need=$LUMOS_MIN_FREE_MB
-    log "preflight: LUMOS_MIN_FREE_MB raises the requirement to $need MB"
+  if [ -n "${LUMOS_FREE_MB_REQUIRED:-}" ]; then
+    need=$LUMOS_FREE_MB_REQUIRED
+    log "preflight: LUMOS_FREE_MB_REQUIRED sets the requirement to $need MB"
+  else
+    need=$((need + HEADROOM_MB))
   fi
-  need=$((need + HEADROOM_MB))
   for dir in "$STATE_DIR" /opt; do
     mkdir -p "$dir" 2>/dev/null || true
     avail=$(free_mb "$dir")
