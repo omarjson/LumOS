@@ -100,6 +100,9 @@ PACKAGES=(
   curl
   ca-certificates
   git
+  # lumos-install-hermes unpacks Ollama's pinned release tarball itself, which is
+  # the only first-run download it can resume byte for byte.
+  zstd
 )
 
 ISO_TREE=""
@@ -330,6 +333,7 @@ for required in \
   opt/lumos/wizard/lumos-provision-user \
   opt/lumos/installer/lumos-install-hermes \
   opt/lumos/configs/systemd/lumos-setup-wizard.service \
+  opt/lumos/configs/systemd/lumos-install-resume.service \
   opt/lumos/configs/xdg/autostart/lumos-setup-wizard.desktop \
   opt/lumos/configs/polkit/org.lumos.provision.policy \
   opt/lumos/configs/skills.json ; do
@@ -392,9 +396,19 @@ chroot "$ROOTFS" systemctl --root=/ enable lumos-setup-wizard.service >>"$LOG_FI
   || die "could not enable lumos-setup-wizard.service"
 # -L, not -e: the unit symlink points at an absolute /etc path, which -e would
 # resolve against the build host instead of the image.
+install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-install-resume.service" \
+  "$ROOTFS/etc/systemd/system/lumos-install-resume.service"
+chroot "$ROOTFS" systemctl --root=/ enable lumos-install-resume.service >>"$LOG_FILE" 2>&1 \
+  || die "could not enable lumos-install-resume.service"
+[ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-install-resume.service" ] \
+  || die "lumos-install-resume.service is not linked into multi-user.target"
+log "INSTALL_RESUME=enabled"
 [ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-setup-wizard.service" ] \
   || die "lumos-setup-wizard.service is not linked into multi-user.target"
 log "WIZARD_AUTOSTART=enabled"
+log "LUMOS_INSTALL_PINS=$(sed -n 's/^HERMES_PIN_VERSION="\(.*\)"$/hermes-\1/p' \
+  "$ROOTFS/usr/local/lib/lumos/lumos-install-hermes")/$(sed -n 's/^OLLAMA_PIN_VERSION="\(.*\)"$/ollama-\1/p' \
+  "$ROOTFS/usr/local/lib/lumos/lumos-install-hermes")"
 
 printf '%s\n' "$DISK_INFO_NAME" >"$ROOTFS/etc/lumos-release"
 
@@ -413,11 +427,20 @@ if [ "$TEST_HOOKS" -eq 1 ]; then
   install -d -m 0755 "$ROOTFS/usr/local/lib/lumos/test/fixtures"
   install -m 0644 "$ROOTFS/opt/lumos/test/fixtures/hermes-installer.sh" \
     "$ROOTFS/usr/local/lib/lumos/test/fixtures/hermes-installer.sh"
-  cat >"$ROOTFS/etc/lumos/install.conf" <<'EOF'
+  # The fixture is pinned like the real installer: the selftest proves that a
+  # matching hash installs and a wrong one is refused before anything runs.
+  fixture=/usr/local/lib/lumos/test/fixtures/hermes-installer.sh
+  fixture_sha=$(sha256sum "$ROOTFS$fixture" | cut -d' ' -f1)
+  fixture_bytes=$(stat -c %s "$ROOTFS$fixture")
+  cat >"$ROOTFS/etc/lumos/install.conf" <<EOF
 # CI only: the selftest installs Hermes from a local fixture, not the network.
-HERMES_INSTALLER_URL=file:///usr/local/lib/lumos/test/fixtures/hermes-installer.sh
+HERMES_INSTALLER_URL=file://$fixture
+HERMES_INSTALLER_SHA256=$fixture_sha
+HERMES_INSTALLER_BYTES=$fixture_bytes
+LUMOS_PREFLIGHT_NET=0
+LUMOS_TEST_INSTALLER=1
 EOF
-  log "LUMOS_INSTALLER_FIXTURE=ok"
+  log "LUMOS_INSTALLER_FIXTURE=ok sha256=$fixture_sha"
   install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-selftest.service" \
     "$ROOTFS/etc/systemd/system/lumos-selftest.service"
   chroot "$ROOTFS" systemctl --root=/ enable lumos-selftest.service >>"$LOG_FILE" 2>&1 \

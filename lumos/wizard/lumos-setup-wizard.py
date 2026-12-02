@@ -61,7 +61,13 @@ BACKDROP_DIR = "/usr/share/backgrounds/lumos"
 PROVISION_HELPER = "/usr/local/lib/lumos/lumos-provision-user"
 INSTALL_HELPER = "/usr/local/lib/lumos/lumos-install-hermes"
 INSTALL_STATUS = "/var/lib/lumos/install.status"
+PENDING_FILE = "/var/lib/lumos/pending"
 REQUEST_DIR = "/var/lib/lumos/requests"
+# The image's first-run pins live in lumos-install-hermes; the wizard only needs
+# to know how much room Hermes wants and which host it comes from, so a stale
+# connection or a full disk is reported before the download starts.
+INSTALL_NEED_MB = 9000
+INSTALL_HOST = "hermes-agent.nousresearch.com"
 HERMES_SKEL = os.path.join(LAYER, "hermes-skel")
 DEFAULT_BACKDROP = os.path.join(BACKDROP_DIR, "lumos-dark-glass-waves.jpg")
 
@@ -212,6 +218,37 @@ def read_install_status():
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def pending_components():
+    """Components lumos-install-hermes queued but did not finish."""
+    try:
+        with open(PENDING_FILE, encoding="utf-8") as handle:
+            return [line.strip() for line in handle if line.strip()]
+    except OSError:
+        return []
+
+
+def preflight_problem(need_mb=INSTALL_NEED_MB, host=INSTALL_HOST):
+    """Why a download would fail, in one sentence, or None when it should work."""
+    for path in ("/var/lib/lumos", "/opt", "/"):
+        try:
+            free = shutil.disk_usage(path).free
+            break
+        except OSError:
+            continue
+    else:
+        free = None
+    if free is not None and free < (need_mb + 512) * 1024 * 1024:
+        return ("Not enough disk space: %.1f GB free, about %.1f GB needed. "
+                "Free some space and press install again."
+                % (free / 1e9, (need_mb + 512) / 1000.0))
+    try:
+        socket.create_connection((host, 443), timeout=8).close()
+    except OSError as exc:
+        return ("Cannot reach %s yet (%s). Connect to Wi-Fi and press install "
+                "again, or use 'Install from file...'." % (host, exc))
+    return None
 
 
 def load_skill_manifest():
@@ -420,6 +457,8 @@ class Wizard(Gtk.Window):
         self.install_progress = None
         self.install_button = None
         self.install_file_button = None
+        self.resume_button = None
+        self.pending_label = None
         self.doctor_button = None
         self.hermes_status = None
         self.hermes_version = None
@@ -1046,15 +1085,30 @@ class Wizard(Gtk.Window):
         self.install_file_button = Gtk.Button(label="Install from file...")
         self.install_file_button.get_style_context().add_class("lumos-secondary")
         self.install_file_button.connect("clicked", lambda *_: self.choose_install_file())
+        self.resume_button = Gtk.Button(label="Resume download")
+        self.resume_button.get_style_context().add_class("lumos-secondary")
+        self.resume_button.set_halign(Gtk.Align.START)
+        self.resume_button.set_no_show_all(True)
+        self.resume_button.hide()
+        self.resume_button.connect("clicked", lambda *_: self.resume_install())
+        self.pending_label = Gtk.Label(label="", xalign=0)
+        self.pending_label.set_line_wrap(True)
+        self.pending_label.get_style_context().add_class("lumos-warn")
+        self.pending_label.set_no_show_all(True)
+        self.pending_label.hide()
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         buttons.pack_start(self.install_button, False, False, 0)
         buttons.pack_start(self.install_file_button, False, False, 0)
+        buttons.pack_start(self.resume_button, False, False, 0)
         self.card(
             self.install_state,
             self.install_progress,
+            self.pending_label,
             buttons,
-            minor_label("About 2 GB, one time. Needs a connection, or an offline "
-                        "hermes-skel.tar.zst bundle on a USB stick."),
+            minor_label("About 2 GB, one time, pinned to a verified release. It "
+                        "downloads in the background, resumes after a reboot "
+                        "and keeps its partial file, or install it offline from "
+                        "a hermes-skel.tar.zst bundle on a USB stick."),
             title="Install the brain",
         )
         self.card(
@@ -1065,7 +1119,26 @@ class Wizard(Gtk.Window):
             title="Updates",
         )
         self.refresh_hermes()
+        self.refresh_pending()
         return page
+
+    def refresh_pending(self):
+        """Show what the installer queued, so a reboot does not look like a reset."""
+        if self.pending_label is None or self.resume_button is None:
+            return
+        pending = pending_components()
+        if not pending:
+            self.pending_label.set_text("")
+            self.pending_label.hide()
+            self.resume_button.hide()
+            return
+        names = {"hermes": "Hermes", "ollama": "Ollama", "model": "the local model"}
+        shown = ", ".join(names.get(item, item) for item in pending)
+        self.pending_label.set_text(
+            "Waiting to finish: %s. The partial download is kept and setup "
+            "continues on its own at the next boot, or press Resume download." % shown)
+        self.pending_label.show()
+        self.resume_button.show()
 
     def refresh_hermes(self):
         if not hermes_installed():
@@ -1136,11 +1209,16 @@ class Wizard(Gtk.Window):
                 "(%s). Install Hermes by hand and press 'Run Hermes Doctor again'."
                 % INSTALL_HELPER)
             return
-        if from_file is None and not has_internet():
-            self.install_state.set_text(
-                "No internet yet. Connect to Wi-Fi and press install again, or use "
-                "'Install from file...' with an offline bundle from a USB stick.")
-            return
+        if from_file is None:
+            if not has_internet():
+                self.install_state.set_text(
+                    "No internet yet. Connect to Wi-Fi and press install again, or use "
+                    "'Install from file...' with an offline bundle from a USB stick.")
+                return
+            problem = preflight_problem()
+            if problem:
+                self.install_state.set_text(problem)
+                return
         self.install_busy = True
         self.install_button.set_sensitive(False)
         self.install_file_button.set_sensitive(False)
@@ -1209,10 +1287,53 @@ class Wizard(Gtk.Window):
         else:
             last = (output.strip().splitlines() or ["no details"])[-1][:180]
             if self.install_state is not None:
+                queued = " It is queued and resumes at the next boot." \
+                    if pending_components() else ""
                 self.install_state.set_text(
-                    "The install did not finish (%s). Retry, install from a file, "
-                    "or skip: LumOS works without Hermes and Settings can add it later."
-                    % last)
+                    "The install did not finish (%s). Press again to resume the "
+                    "partial download, install from a file, or skip: LumOS works "
+                    "without Hermes and Settings can add it later.%s" % (last, queued))
+        self.refresh_pending()
+        self.save()
+        return False
+
+    def resume_install(self):
+        """Continue whatever lumos-install-hermes left in its pending queue."""
+        if self.install_busy or not installer_available():
+            return
+        self.install_busy = True
+        for button in (self.install_button, self.install_file_button, self.resume_button):
+            if button is not None:
+                button.set_sensitive(False)
+        self.install_progress.show()
+        self.install_progress.set_fraction(0.02)
+        self.install_state.set_text(
+            "Continuing the interrupted download (this asks for your password)...")
+        GLib.timeout_add(700, self.poll_install_status)
+
+        def work():
+            rc, out = run(["pkexec", INSTALL_HELPER, "--resume"], timeout=7200)
+            GLib.idle_add(self.show_resume_result, rc, out)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_resume_result(self, rc, output):
+        self.install_busy = False
+        for button in (self.install_button, self.install_file_button, self.resume_button):
+            if button is not None:
+                button.set_sensitive(True)
+        if rc == 0:
+            self.install_state.set_text("The download finished.")
+            self.refresh_hermes()
+        elif rc == 75:
+            self.install_state.set_text(
+                "Still no usable connection. The partial file is kept and LumOS "
+                "tries again at the next boot.")
+        else:
+            last = (output.strip().splitlines() or ["no details"])[-1][:180]
+            self.install_state.set_text(
+                "The download did not finish (%s). The partial file is kept." % last)
+        self.refresh_pending()
         self.save()
         return False
 

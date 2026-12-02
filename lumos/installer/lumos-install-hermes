@@ -13,43 +13,89 @@
 #   pkexec /usr/local/lib/lumos/lumos-install-hermes --component ollama
 #   pkexec /usr/local/lib/lumos/lumos-install-hermes --component model
 #   pkexec /usr/local/lib/lumos/lumos-install-hermes --provision-all
+#   pkexec /usr/local/lib/lumos/lumos-install-hermes --resume
+#
+# Everything this script downloads is resumable and verified:
+#
+#   * a partial file lives in /var/lib/lumos/downloads/<name>.part and a rerun
+#     continues it with `curl --continue-at -`, so an interrupted 1.5 GB fetch
+#     does not start over;
+#   * a downloaded file is only used after its pinned SHA256 and byte size
+#     match, and only then is it executed as root. There is no unpinned path
+#     and no "latest installer" fallback;
+#   * a network install that does not finish stays in /var/lib/lumos/pending,
+#     which lumos-install-resume.service retries at the next boot.
 #
 # Progress is written to /var/lib/lumos/install.status (a small JSON file the
-# wizard polls) and to /var/lib/lumos/install.log. A downloaded installer is
-# never piped straight into a shell: it is saved, its size and SHA256 are
-# recorded, and only then is it run.
+# wizard polls) and to /var/lib/lumos/install.log.
 set -eu
 
 STATE_DIR=/var/lib/lumos
 LOG="$STATE_DIR/install.log"
 STATUS="$STATE_DIR/install.status"
 RECORD="$STATE_DIR/install.json"
+PENDING="$STATE_DIR/pending"
+DOWNLOADS="$STATE_DIR/downloads"
 SKEL=/opt/lumos/hermes-skel
 SKILLS=/opt/lumos/skills/lumos
 CONF=/etc/lumos/install.conf
 
-HERMES_INSTALLER_URL=https://hermes-agent.nousresearch.com/install.sh
-OLLAMA_INSTALL_URL=https://ollama.com/install.sh
+# ---------------------------------------------------------------- pins ------
+# The image is built around these exact versions. Upstream publishes the Hermes
+# installer on an unversioned URL, so the pin is (installer bytes, agent
+# commit): the bytes are verified before the script runs, and the commit is what
+# the script is told to check out. Ollama is pinned to a release tarball, which
+# is both versioned and hash-verified.
+#
+# scripts/check-install-pins.sh fails the build when upstream moved one of
+# these, so a shipped ISO never carries a pin that no longer resolves.
+HERMES_PIN_VERSION="v0.23.6"
+HERMES_PIN_COMMIT="a6d60eda2aa6d0bf59189a79647ca8e35600a141"
+HERMES_INSTALLER_URL="https://hermes-agent.nousresearch.com/install.sh"
+HERMES_INSTALLER_SHA256="8d965a522cc93defb2690c3928591fb0a2a8b85e8ed727efe385cf868a89068a"
+HERMES_INSTALLER_BYTES="69661"
+
+OLLAMA_PIN_VERSION="0.40.19"
+OLLAMA_TARBALL_URL="https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-linux-amd64.tar.zst"
+OLLAMA_TARBALL_SHA256="8eb99f9dd91c82f4c51a2c891415bfbdf07bd43f627d82514c47dfd613d2070f"
+OLLAMA_TARBALL_BYTES="1649689331"
+# Only used when the image has no zstd: the pinned installer script, which
+# downloads the same tarball itself without resuming it.
+OLLAMA_INSTALL_URL="https://github.com/ollama/ollama/releases/download/v0.40.19/install.sh"
+OLLAMA_INSTALL_SHA256="17659c2456c9e65a3b11056b76da51774911cb822f47bf44f7f3ecc0c40528a8"
+OLLAMA_INSTALL_BYTES="15993"
+
 OLLAMA_MODEL=hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M
 OLLAMA_MODEL_FALLBACK=hf.co/mradermacher/Qwen3.5-0.8B-Base-GGUF:Q4_K_M
 OLLAMA_MODELS_DIR=/usr/share/ollama/.ollama/models
 
-# A CI fixture (and only a fixture) can point the installer at a local file.
-# pkexec strips the environment, so this is a root-owned config, not an env var.
-if [ -r "$CONF" ]; then
-  # shellcheck disable=SC1090
-  . "$CONF"
-fi
+# Free space each component needs, in MB, on both the download filesystem and
+# the install filesystem. Headroom is added on top by preflight_space.
+NEED_HERMES_MB=9000
+NEED_OLLAMA_MB=4000
+NEED_MODEL_MB=1500
+HEADROOM_MB=512
 
+# A root-owned config can override a pin or a threshold. The build writes one
+# for --test-hooks so the selftest can install from a local fixture; nothing
+# else in the image needs it. pkexec strips the environment, so this is a file,
+# never an env var.
+CONF_FILE=""
 COMPONENT=""
 FROM_FILE=""
 PROVISION_ALL=0
-WORK=""
+RESUME=0
+PREFLIGHT_ONLY=0
+RESUME_MODE=0
+STATUS_FINAL=0
 
 usage() {
   cat >&2 <<'EOF'
 usage: lumos-install-hermes --component hermes|ollama|model [--from-file PATH]
        lumos-install-hermes --provision-all
+       lumos-install-hermes --resume
+       lumos-install-hermes --component hermes|ollama|model --preflight
+       lumos-install-hermes --conf FILE   (root-owned override file, testing)
 EOF
   exit 2
 }
@@ -75,6 +121,9 @@ status() {
   percent=$2
   shift 2
   message=$(clean "$*")
+  case "$phase" in
+    failed|done) STATUS_FINAL=1 ;;
+  esac
   umask 022
   tmp="$STATE_DIR/.install.status.$$"
   printf '{"component":"%s","phase":"%s","percent":%s,"message":"%s","updated":"%s"}\n' \
@@ -87,26 +136,242 @@ status() {
 
 on_exit() {
   rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [ "$rc" -ne 0 ] && [ "$RESUME_MODE" -ne 1 ] && [ -n "$COMPONENT" ] && [ "$STATUS_FINAL" -eq 0 ]; then
     status failed 100 "The $COMPONENT install stopped (exit $rc). See $LOG."
   fi
-  [ -n "$WORK" ] && rm -rf "$WORK"
   exit "$rc"
 }
 
-# fetch URL DEST: an HTTP status failure is a failure, never an empty file.
-fetch() {
-  url=$1
-  dest=$2
-  status download 15 "Downloading $COMPONENT..."
-  curl -fsSL --retry 3 --retry-delay 5 --retry-connrefused \
-    --connect-timeout 25 --max-time 3600 -o "$dest" "$url" || return 1
-  [ -s "$dest" ] || return 1
-  bytes=$(stat -c %s "$dest" 2>/dev/null || echo 0)
-  sha=$(sha256sum "$dest" | cut -d' ' -f1)
-  log "downloaded $url ($bytes bytes, sha256 $sha)"
-  status download 40 "Downloaded $bytes bytes (sha256 ${sha%%????????????????????????????????}...)"
+# ------------------------------------------------------------------ pins ----
+
+# Refuse a config that anyone but root could have written: it can change what
+# gets downloaded and executed.
+read_conf() {
+  file=$1
+  [ -r "$file" ] || return 0
+  owner=$(stat -c %u "$file" 2>/dev/null || echo 1)
+  mode=$(stat -c %a "$file" 2>/dev/null || echo 666)
+  [ "$owner" = "0" ] || { echo "refusing $file: not owned by root" >&2; exit 1; }
+  [ $(( 0$mode & 0022 )) -eq 0 ] || { echo "refusing $file: writable by group or other" >&2; exit 1; }
+  # shellcheck disable=SC1090
+  . "$file"
+}
+
+# ------------------------------------------------------------ pending queue --
+
+pending_add() {
+  install -d -m 0755 "$STATE_DIR"
+  touch "$PENDING" 2>/dev/null || true
+  chmod 0644 "$PENDING" 2>/dev/null || true
+  if ! grep -qx "$1" "$PENDING" 2>/dev/null; then
+    printf '%s\n' "$1" >>"$PENDING"
+    log "pending: queued $1"
+  fi
+}
+
+pending_del() {
+  [ -f "$PENDING" ] || return 0
+  tmp="$STATE_DIR/.pending.$$"
+  grep -vx "$1" "$PENDING" >"$tmp" 2>/dev/null || true
+  if [ -s "$tmp" ]; then
+    mv "$tmp" "$PENDING"
+    chmod 0644 "$PENDING" 2>/dev/null || true
+  else
+    rm -f "$tmp" "$PENDING"
+  fi
+  rm -f "$STATE_DIR/attempts.$1"
+  log "pending: cleared $1"
+}
+
+pending_next() {
+  [ -f "$PENDING" ] || return 0
+  head -n 1 "$PENDING" 2>/dev/null || true
+}
+
+# Count failed attempts across boots, so a component that can never succeed
+# (a dead server, a pin that no longer resolves) stops retrying instead of
+# downloading the same bytes at every boot.
+pending_attempt() {
+  file="$STATE_DIR/attempts.$1"
+  n=0
+  [ -f "$file" ] && n=$(cat "$file" 2>/dev/null || echo 0)
+  n=$((n + 1))
+  printf '%s\n' "$n" >"$file"
+  chmod 0644 "$file" 2>/dev/null || true
+  printf '%s' "$n"
+}
+
+# --------------------------------------------------------------- plumbing --
+
+sha_matches() {
+  [ -n "$2" ] || return 1
+  got=$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)
+  [ "$got" = "$2" ]
+}
+
+human_mb() {
+  if [ "$1" -lt 1048576 ] 2>/dev/null; then
+    printf '%s KB' "$(( ($1 + 1023) / 1024 ))"
+  else
+    printf '%s MB' "$(( ($1 + 524288) / 1048576 ))"
+  fi
+}
+
+free_mb() {
+  df -Pm "$1" 2>/dev/null | awk 'NR==2 { print $4 }'
+}
+
+# preflight_space NEED_MB: both filesystems the install touches must have room,
+# with headroom, before a byte is downloaded.
+preflight_space() {
+  need=$1
+  if [ -n "${LUMOS_MIN_FREE_MB:-}" ] && [ "$LUMOS_MIN_FREE_MB" -gt "$need" ] 2>/dev/null; then
+    need=$LUMOS_MIN_FREE_MB
+    log "preflight: LUMOS_MIN_FREE_MB raises the requirement to $need MB"
+  fi
+  need=$((need + HEADROOM_MB))
+  for dir in "$STATE_DIR" /opt; do
+    mkdir -p "$dir" 2>/dev/null || true
+    avail=$(free_mb "$dir")
+    [ -n "$avail" ] || continue
+    if [ "$avail" -lt "$need" ]; then
+      status failed 0 "Not enough disk space: $avail MB free on $dir, about $need MB needed. Free some space and press install again."
+      return 1
+    fi
+    log "preflight: $dir has $avail MB free, need $need MB"
+  done
   return 0
+}
+
+# preflight_net URL: resolve the host and fetch a byte, so the wizard fails in
+# seconds instead of after a stalled download.
+preflight_net() {
+  url=$1
+  case "$url" in
+    file://*) log "preflight: local file URL, skipping the network check"; return 0 ;;
+  esac
+  if [ "${LUMOS_PREFLIGHT_NET:-1}" = "0" ]; then
+    log "preflight: network check disabled by config"
+    return 0
+  fi
+  host=$(printf '%s' "$url" | sed -e 's|^[a-z]*://||' -e 's|/.*||' -e 's|:.*||')
+  if ! getent hosts "$host" >/dev/null 2>&1; then
+    status failed 0 "No network: $host does not resolve. Connect to Wi-Fi and press install again."
+    return 1
+  fi
+  if ! curl -fsS --max-time 25 --range 0-1 -o /dev/null "$url"; then
+    status failed 0 "Cannot reach $host. Check the connection (or a proxy) and press install again."
+    return 1
+  fi
+  log "preflight: $host reachable"
+  return 0
+}
+
+# download URL NAME SHA256 BYTES LABEL
+#
+# NAME is a stable file name under /var/lib/lumos/downloads, so a rerun after a
+# reboot finds the same partial file. The finished file is reused when it still
+# matches its pin, and nothing is returned until the hash does.
+download() {
+  url=$1
+  name=$2
+  want_sha=$3
+  want_bytes=$4
+  label=$5
+  dest="$DOWNLOADS/$name"
+  part="$dest.part"
+
+  if [ -z "$want_sha" ] || [ -z "$want_bytes" ]; then
+    status failed 0 "No pinned version for $label; refusing to download it. Update the LumOS layer."
+    return 1
+  fi
+  preflight_net "$url" || return 1
+  install -d -m 0755 "$DOWNLOADS"
+
+  if [ -f "$dest" ] && [ "$(stat -c %s "$dest" 2>/dev/null || echo 0)" = "$want_bytes" ] \
+     && sha_matches "$dest" "$want_sha"; then
+    log "using the verified $label already in $dest"
+    return 0
+  fi
+
+  # curl cannot resume a file:// URL; the CI fixture is the only such source.
+  case "$url" in
+    file://*) resume_flag="" ;;
+    *) resume_flag="--continue-at -" ;;
+  esac
+
+  attempt=1
+  while [ "$attempt" -le 3 ]; do
+    have=0
+    [ -f "$part" ] && have=$(stat -c %s "$part" 2>/dev/null || echo 0)
+    if [ "$have" -gt 0 ]; then
+      status download 10 "Resuming $label at $(human_mb "$have") of $(human_mb "$want_bytes")..."
+    else
+      status download 10 "Downloading $label ($(human_mb "$want_bytes"))..."
+    fi
+
+    # shellcheck disable=SC2086
+    curl -fL $resume_flag --retry 5 --retry-delay 5 --retry-all-errors \
+      --connect-timeout 25 --max-time 7200 --speed-limit 1024 --speed-time 60 \
+      -o "$part" "$url" >/dev/null 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+      now=$(stat -c %s "$part" 2>/dev/null || echo 0)
+      if [ "$now" -gt 0 ] 2>/dev/null && [ "$want_bytes" -gt 0 ]; then
+        percent=$(( 10 + now * 40 / want_bytes ))
+        [ "$percent" -gt 50 ] && percent=50
+        status download "$percent" "$label: $(human_mb "$now") of $(human_mb "$want_bytes")..."
+      fi
+      sleep 3
+    done
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+
+    if [ "$rc" -ne 0 ]; then
+      if [ "$rc" -eq 33 ]; then
+        log "resume of $label was rejected (HTTP 416); restarting it"
+        rm -f "$part"
+        attempt=$((attempt + 1))
+        continue
+      fi
+      if [ "$attempt" -lt 3 ]; then
+        status download 10 "Download interrupted; retrying $label ($attempt of 3)..."
+        log "curl exited $rc for $label; retrying ($attempt of 3)"
+        attempt=$((attempt + 1))
+        sleep 3
+        continue
+      fi
+      status failed 0 "Could not download $label after 3 tries. The partial file is kept, so pressing install again resumes it."
+      return 1
+    fi
+
+    got=$(stat -c %s "$part" 2>/dev/null || echo 0)
+    if [ "$got" != "$want_bytes" ]; then
+      if [ "$attempt" -lt 3 ]; then
+        status download 10 "Download incomplete ($(human_mb "$got") of $(human_mb "$want_bytes")); retrying..."
+        log "size mismatch for $label: $got bytes, expected $want_bytes; retrying"
+        rm -f "$part"
+        attempt=$((attempt + 1))
+        continue
+      fi
+      status failed 0 "The $label download is $(human_mb "$got"), expected $(human_mb "$want_bytes"). Press install again to resume."
+      return 1
+    fi
+
+    if ! sha_matches "$part" "$want_sha"; then
+      got_sha=$(sha256sum "$part" 2>/dev/null | cut -d' ' -f1)
+      log "PIN MISMATCH for $label: got $got_sha, pinned $want_sha; deleting it"
+      status failed 0 "The downloaded $label did not match its pinned SHA256, so it was not run. This image needs an updated pin."
+      rm -f "$part"
+      return 1
+    fi
+
+    mv "$part" "$dest"
+    chmod 0644 "$dest" 2>/dev/null || true
+    log "verified $label: $got bytes, sha256 $want_sha"
+    return 0
+  done
+  return 1
 }
 
 hermes_binary() {
@@ -118,19 +383,21 @@ hermes_binary() {
 
 write_record() {
   version=$1
-  installer_sha=unknown
-  if [ -n "$WORK" ] && [ -f "$WORK/installer.sha256" ]; then
-    installer_sha=$(cat "$WORK/installer.sha256")
-  fi
+  installer_sha=$2
+  version_ok=$3
   umask 022
   tmp="$STATE_DIR/.install.json.$$"
   {
     printf '{\n'
     printf '  "component": "hermes",\n'
     printf '  "version": "%s",\n' "$(clean "$version")"
+    printf '  "pinned_version": "%s",\n' "$(clean "$HERMES_PIN_VERSION")"
+    printf '  "pinned_commit": "%s",\n' "$(clean "$HERMES_PIN_COMMIT")"
+    printf '  "version_matches_pin": %s,\n' "$version_ok"
     printf '  "skeleton": "%s",\n' "$SKEL"
     printf '  "installer_url": "%s",\n' "$(clean "${HERMES_INSTALLER_URL}")"
     printf '  "installer_sha256": "%s",\n' "$installer_sha"
+    printf '  "installer_verified": true,\n'
     printf '  "installed_at": "%s",\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     printf '  "update_with": "hermes update"\n'
     printf '}\n'
@@ -152,24 +419,33 @@ install_from_archive() {
   return 0
 }
 
+# ------------------------------------------------------------- components --
+
 install_hermes() {
   COMPONENT=hermes
-  mkdir -p "$SKEL"
-  WORK=$(mktemp -d)
+  installer_sha=unknown
+  install -d -m 0755 "$SKEL"
   if [ -n "$FROM_FILE" ]; then
     install_from_archive "$FROM_FILE" || return 1
   else
-    fetch "$HERMES_INSTALLER_URL" "$WORK/install.sh" \
-      || { status failed 100 "Could not download the Hermes installer. Check the connection and retry."; return 1; }
-    sha256sum "$WORK/install.sh" | cut -d' ' -f1 >"$WORK/installer.sha256"
-    status install 50 "Running the official Hermes installer (browser support skipped)..."
+    pending_add hermes
+    preflight_space "$NEED_HERMES_MB" || return 1
+    download "$HERMES_INSTALLER_URL" hermes-install.sh \
+      "$HERMES_INSTALLER_SHA256" "$HERMES_INSTALLER_BYTES" "Hermes installer" \
+      || return 1
+    installer="$DOWNLOADS/hermes-install.sh"
+    installer_sha=$(sha256sum "$installer" | cut -d' ' -f1)
+    status install 55 "Running the pinned Hermes installer (${HERMES_PIN_VERSION}, browser support skipped)..."
     # Same installer Section 3 names, with HERMES_HOME/INSTALL_DIR pointed at the
     # skeleton the per-user provisioning copies from. --skip-browser leaves out
     # Playwright's Chromium; `hermes pm install chromium` adds it later.
+    # --commit pins the agent the installer checks out; a rerun resumes its
+    # existing checkout and stages instead of starting the 2 GB build over.
     if ! env HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 \
          HERMES_HOME="$SKEL" INSTALL_DIR="$SKEL" \
-         bash "$WORK/install.sh" --skip-browser >>"$LOG" 2>&1; then
-      status failed 100 "The Hermes installer failed. See $LOG."
+         bash "$installer" --skip-browser --non-interactive \
+         --commit "$HERMES_PIN_COMMIT" >>"$LOG" 2>&1; then
+      status failed 100 "The Hermes installer failed. The download and its checkout are kept, so retrying (or the next boot) continues where it stopped. See $LOG."
       return 1
     fi
   fi
@@ -180,27 +456,61 @@ install_hermes() {
   bin=$(hermes_binary) || { status failed 100 "No hermes executable in $SKEL"; return 1; }
   version=$(env HOME=/root HERMES_HOME="$SKEL" timeout 120 "$bin" --version 2>&1 | tail -1 || true)
   [ -n "$version" ] || version=unknown
-  log "hermes version: $version"
-  write_record "$version"
+  log "hermes version: $version (pin $HERMES_PIN_VERSION)"
+  version_ok=false
+  case "$version" in
+    *"${HERMES_PIN_VERSION#v}"*) version_ok=true ;;
+  esac
+  if [ "$version_ok" != true ] && [ "${LUMOS_TEST_INSTALLER:-0}" != "1" ]; then
+    log "WARNING: installed Hermes reports '$version', pinned $HERMES_PIN_VERSION"
+  fi
+  write_record "$version" "$installer_sha" "$version_ok"
   status verify 95 "Hermes $version installed."
   provision_all
+  pending_del hermes
   status done 100 "Hermes is ready."
   return 0
 }
 
 install_ollama() {
   COMPONENT=ollama
-  WORK=$(mktemp -d)
   if command -v ollama >/dev/null 2>&1; then
+    pending_del ollama
     status done 100 "Ollama is already installed."
     return 0
   fi
-  fetch "$OLLAMA_INSTALL_URL" "$WORK/install.sh" \
-    || { status failed 100 "Could not download the Ollama installer. Check the connection and retry."; return 1; }
-  status install 50 "Running the official Ollama installer (CPU only)..."
-  if ! sh "$WORK/install.sh" >>"$LOG" 2>&1; then
-    status failed 100 "The Ollama installer failed. See $LOG."
-    return 1
+
+  pending_add ollama
+  preflight_space "$NEED_OLLAMA_MB" || return 1
+
+  if command -v zstd >/dev/null 2>&1; then
+    # The release tarball is the only path where the 1.5 GB download is ours to
+    # resume; it installs exactly what the official script would, without
+    # executing a script from the network.
+    download "$OLLAMA_TARBALL_URL" ollama-linux-amd64.tar.zst \
+      "$OLLAMA_TARBALL_SHA256" "$OLLAMA_TARBALL_BYTES" "Ollama $OLLAMA_PIN_VERSION" \
+      || return 1
+    status install 60 "Unpacking Ollama..."
+    install -o0 -g0 -m755 -d /usr/local/bin /usr/local/lib/ollama
+    rm -rf /usr/local/lib/ollama
+    install -o0 -g0 -m755 -d /usr/local/lib/ollama
+    if ! tar --zstd -xf "$DOWNLOADS/ollama-linux-amd64.tar.zst" -C /usr/local >>"$LOG" 2>&1; then
+      status failed 100 "The Ollama archive could not be unpacked. Press install again to re-download it. See $LOG."
+      return 1
+    fi
+    rm -f "$DOWNLOADS/ollama-linux-amd64.tar.zst"
+  else
+    # zstd is in the image, so this is a fallback for a modified image. The
+    # script is pinned and verified too, but its download cannot be resumed.
+    log "zstd is missing; falling back to the pinned Ollama installer script"
+    download "$OLLAMA_INSTALL_URL" ollama-install.sh \
+      "$OLLAMA_INSTALL_SHA256" "$OLLAMA_INSTALL_BYTES" "Ollama installer" \
+      || return 1
+    status install 60 "Running the pinned Ollama installer (CPU only)..."
+    if ! env OLLAMA_VERSION="$OLLAMA_PIN_VERSION" sh "$DOWNLOADS/ollama-install.sh" >>"$LOG" 2>&1; then
+      status failed 100 "The Ollama installer failed. See $LOG."
+      return 1
+    fi
   fi
 
   # Section 4: the reference dv6 has no GPU and no AVX. CUDA/ROCm/oneAPI runners
@@ -208,7 +518,35 @@ install_ollama() {
   installed_runners=$(du -sm /usr/lib/ollama 2>/dev/null | cut -f1 || echo 0)
   rm -rf /usr/lib/ollama/cuda_v* /usr/lib/ollama/rocm /usr/lib/ollama/oneapi 2>/dev/null || true
   rm -f /usr/lib/ollama/libggml*cuda* /usr/lib/ollama/libggml*rocm* /usr/lib/ollama/libggml*hip* 2>/dev/null || true
+  rm -rf /usr/local/lib/ollama/cuda_v* /usr/local/lib/ollama/rocm /usr/local/lib/ollama/oneapi 2>/dev/null || true
+  rm -f /usr/local/lib/ollama/libggml*cuda* /usr/local/lib/ollama/libggml*rocm* /usr/local/lib/ollama/libggml*hip* 2>/dev/null || true
   log "ollama installed (${installed_runners} MB before the GPU runner prune)"
+
+  if ! id ollama >/dev/null 2>&1; then
+    useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama >>"$LOG" 2>&1 || true
+  fi
+  for group in render video; do
+    if getent group "$group" >/dev/null 2>&1; then usermod -a -G "$group" ollama >>"$LOG" 2>&1 || true; fi
+  done
+
+  if [ ! -f /etc/systemd/system/ollama.service ]; then
+    cat >/etc/systemd/system/ollama.service <<'EOF'
+[Unit]
+Description=Ollama Service
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+User=ollama
+Group=ollama
+Restart=always
+RestartSec=3
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+[Install]
+WantedBy=default.target
+EOF
+  fi
   mkdir -p /etc/systemd/system/ollama.service.d
   cat >/etc/systemd/system/ollama.service.d/lumos.conf <<'EOF'
 # LumOS: CPU-only budget hardware. Short keep-alive so the 0.8B weights are not
@@ -220,10 +558,11 @@ Environment="OLLAMA_MAX_LOADED_MODELS=1"
 Environment="OLLAMA_NUM_PARALLEL=1"
 EOF
   systemctl daemon-reload >/dev/null 2>&1 || true
-  # The daemon writes the store as the ollama user, which the installer creates.
+  systemctl enable ollama >/dev/null 2>&1 || true
   if id ollama >/dev/null 2>&1; then
     install -d -o ollama -g ollama -m 0755 "$OLLAMA_MODELS_DIR" || true
   fi
+  pending_del ollama
   status done 100 "Ollama is installed. The model is pulled from Setup > Models."
   return 0
 }
@@ -232,6 +571,9 @@ install_model() {
   COMPONENT=model
   command -v ollama >/dev/null 2>&1 \
     || { status failed 100 "Ollama is not installed yet. Install it first, then retry the model."; return 1; }
+  pending_add model
+  preflight_space "$NEED_MODEL_MB" || return 1
+
   status install 10 "Starting Ollama..."
   systemctl start ollama >/dev/null 2>&1 || true
   ready=0
@@ -244,15 +586,18 @@ install_model() {
   done
   [ "$ready" -eq 1 ] || { status failed 100 "Ollama did not start on 127.0.0.1:11434."; return 1; }
 
-  status download 25 "Downloading Qwen 3.5 0.8B (about 533 MB)..."
+  # Ollama resumes a partial blob itself, so a dropped pull continues where it
+  # stopped when this runs again.
+  status download 25 "Downloading Qwen 3.5 0.8B (about 533 MB, resumable)..."
   if ! OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL" >>"$LOG" 2>&1; then
     log "primary model pull failed; trying $OLLAMA_MODEL_FALLBACK"
     status download 60 "Primary mirror failed; trying the fallback mirror..."
     if ! OLLAMA_MODELS="$OLLAMA_MODELS_DIR" ollama pull "$OLLAMA_MODEL_FALLBACK" >>"$LOG" 2>&1; then
-      status failed 100 "The model download failed. Retry, or pick a cloud model."
+      status failed 100 "The model download failed. The partial blobs are kept, so retrying resumes it; or pick a cloud model."
       return 1
     fi
   fi
+  pending_del model
   status done 100 "Qwen 3.5 0.8B is ready: offline answers from now on."
   return 0
 }
@@ -261,14 +606,20 @@ install_model() {
 # isolated Hermes profile. Used after a late install (Settings > Hermes) so
 # accounts created before the download get their agent too.
 provision_all() {
-  COMPONENT=provision
   [ -d "$SKEL" ] || return 0
+  previous_component=$COMPONENT
+  COMPONENT=provision
   for home in /home/*; do
     [ -d "$home" ] || continue
     user=$(basename "$home")
     id "$user" >/dev/null 2>&1 || continue
     log "provisioning $user from $SKEL"
-    install -d -o "$user" -g "$user" -m 0700 "$home/.hermes"
+    # One account that cannot be written (a broken home, a read-only mount) is
+    # a warning, never a failed install: the agent is already on the machine.
+    if ! install -d -o "$user" -g "$user" -m 0700 "$home/.hermes" 2>>"$LOG"; then
+      log "WARNING: could not create $home/.hermes for $user; skipped"
+      continue
+    fi
     cp -a "$SKEL/." "$home/.hermes/" 2>>"$LOG" || log "WARNING: skeleton copy partly failed for $user"
     chown -R "$user:$user" "$home/.hermes" 2>/dev/null || true
     if [ -d "$SKILLS" ]; then
@@ -286,37 +637,126 @@ provision_all() {
         || log "WARNING: hermes profile create failed for $user"
     fi
   done
+  COMPONENT=$previous_component
   return 0
 }
 
-# ------------------------------------------------------------------- main ---
+# Retry whatever was left pending by an interrupted first run. Called at boot by
+# lumos-install-resume.service, and by the wizard's "Resume download" button.
+# Exit 75 means "still pending, try again later" (the unit accepts it).
+resume_pending() {
+  RESUME_MODE=1
+  dropped=0
+  if [ ! -s "$PENDING" ]; then
+    log "resume: nothing pending"
+    status done 100 "Nothing is waiting to download."
+    return 0
+  fi
+  while :; do
+    next=$(pending_next)
+    if [ -z "$next" ]; then
+      if [ "$dropped" -eq 1 ]; then
+        status failed 0 "A download could not be finished after 3 boots. Install it from the Setup Wizard, or from a file."
+      else
+        status done 100 "Every pending download finished."
+      fi
+      return 0
+    fi
+
+    attempts=$(cat "$STATE_DIR/attempts.$next" 2>/dev/null || echo 0)
+    if [ "$attempts" -ge 3 ]; then
+      log "resume: $next failed $attempts times; dropping it from the queue"
+      pending_del "$next"
+      status failed 0 "$next could not be downloaded after 3 boots. Install it from the Setup Wizard, or use an offline bundle."
+      dropped=1
+      continue
+    fi
+
+    log "resume: next is $next (attempt $((attempts + 1)))"
+    case "$next" in
+      hermes)
+        if ! install_hermes; then
+          pending_attempt hermes >/dev/null
+          return 75
+        fi ;;
+      ollama)
+        if ! install_ollama; then
+          pending_attempt ollama >/dev/null
+          return 75
+        fi ;;
+      model)
+        if ! install_model; then
+          pending_attempt model >/dev/null
+          return 75
+        fi ;;
+      *)
+        pending_del "$next" ;;
+    esac
+  done
+}
+
+# --------------------------------------------------------------- main ------
 
 [ "$(id -u)" -eq 0 ] || { echo "lumos-install-hermes: must run as root" >&2; exit 1; }
 install -d -m 0755 "$STATE_DIR"
 umask 022
-log "invoked: $*"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --component) COMPONENT="${2:-}"; shift 2 ;;
     --from-file) FROM_FILE="${2:-}"; shift 2 ;;
+    --conf) CONF_FILE="${2:-}"; shift 2 ;;
     --provision-all) PROVISION_ALL=1; shift ;;
+    --resume) RESUME=1; shift ;;
+    --preflight) PREFLIGHT_ONLY=1; shift ;;
     -h|--help) usage ;;
     *) usage ;;
   esac
 done
 
+INVOKED_ARGS="$*"
+CONF_PATH="$CONF"
+if [ -n "$CONF_FILE" ]; then
+  case "$CONF_FILE" in
+    /*) CONF_PATH="$CONF_FILE" ;;
+    *) echo "--conf needs an absolute path" >&2; exit 2 ;;
+  esac
+fi
+read_conf "$CONF_PATH"
+log "invoked: $INVOKED_ARGS"
+
 trap on_exit EXIT
 
-if [ "$PROVISION_ALL" -eq 1 ] && [ -z "$COMPONENT" ]; then
+if [ "$PROVISION_ALL" -eq 1 ] && [ -z "$COMPONENT" ] && [ "$RESUME" -eq 0 ]; then
   provision_all
   status done 100 "Accounts updated with the installed Hermes."
   exit 0
+fi
+
+if [ "$RESUME" -eq 1 ]; then
+  resume_pending
+  exit $?
+fi
+
+case "$COMPONENT" in
+  hermes) need=$NEED_HERMES_MB ;;
+  ollama) need=$NEED_OLLAMA_MB ;;
+  model) need=$NEED_MODEL_MB ;;
+  *) usage ;;
+esac
+
+if [ "$PREFLIGHT_ONLY" -eq 1 ]; then
+  # The wizard does its own cheap check; this exists so CI and a terminal user
+  # can see the same disk and network verdict the installer would act on.
+  if preflight_space "$need" && preflight_net "$HERMES_INSTALLER_URL"; then
+    status done 100 "Preflight passed."
+    exit 0
+  fi
+  exit 1
 fi
 
 case "$COMPONENT" in
   hermes) install_hermes ;;
   ollama) install_ollama ;;
   model) install_model ;;
-  *) usage ;;
 esac

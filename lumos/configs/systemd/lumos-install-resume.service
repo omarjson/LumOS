@@ -1,0 +1,23 @@
+[Unit]
+Description=Resume interrupted LumOS first-run downloads
+Documentation=https://github.com/omarjson/LumOS
+# Only does anything when lumos-install-hermes left a component queued, which it
+# deletes as soon as the component is installed. A finished setup never boots
+# this unit into a run.
+ConditionPathExists=/var/lib/lumos/pending
+After=network-online.target
+Wants=network-online.target
+# Never on the live medium: setup belongs to the installed system.
+ConditionPathExists=!/run/casper
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/lumos/lumos-install-hermes --resume
+# 75 is the installer's "still pending, try again at the next boot".
+SuccessExitStatus=75
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=7200
+
+[Install]
+WantedBy=multi-user.target

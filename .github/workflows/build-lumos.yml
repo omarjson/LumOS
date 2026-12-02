@@ -86,6 +86,15 @@ jobs:
           # Deliberately NOT installed: cubic. There is no `cubic` package in the
           # Ubuntu archive and it is GUI-only, so it cannot run headless.
 
+      # --- Section 12, step 3b -----------------------------------------------
+      # The image pins every first-run download by version, size and SHA256 and
+      # refuses anything that does not match. A pin that upstream moved would
+      # build an ISO nobody can set up online, so check it before building.
+      - name: Verify the first-run installer pins
+        run: |
+          set -euo pipefail
+          bash scripts/check-install-pins.sh
+
       # --- Section 12, step 4 ------------------------------------------------
       - name: Restore cached base ISO
         id: cache-base-iso
@@ -148,10 +157,11 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          grep -E '^(WIZARD_AUTOSTART|WIZARD_SELFTEST_UNIT|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|HERMES_BROWSER|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SLIM|SIZE|MEASURED_ISO_BYTES|new squashfs layer)' \
+          grep -E '^(WIZARD_AUTOSTART|INSTALL_RESUME|LUMOS_INSTALL_PINS|WIZARD_SELFTEST_UNIT|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|HERMES_BROWSER|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SLIM|SIZE|MEASURED_ISO_BYTES|new squashfs layer)' \
             BUILD-LOG.txt || true
-          for marker in WIZARD_AUTOSTART=enabled LUMOS_WIZARD_SCRIPT=ok \
-                        LUMOS_INSTALLER=ok LUMOS_SKILLS=35 LUMOS_WALLPAPERS=6 \
+          for marker in WIZARD_AUTOSTART=enabled INSTALL_RESUME=enabled \
+                        LUMOS_WIZARD_SCRIPT=ok LUMOS_INSTALLER=ok \
+                        LUMOS_SKILLS=35 LUMOS_WALLPAPERS=6 \
                         WIZARD_SELFTEST_UNIT=enabled; do
             if ! grep -q "$marker" BUILD-LOG.txt 2>/dev/null; then
               echo "::error::$marker is missing from BUILD-LOG.txt: the lumos/ layer did not reach the image."
@@ -356,6 +366,21 @@ jobs:
             grep 'WIZARD_SELFTEST_INSTALLER' qemu-wizard-serial.clean.log || true
             exit 1
           fi
+
+          # The three properties a 2009 laptop on flaky Wi-Fi depends on: a
+          # download that does not match its pin is never run, a full disk is
+          # reported before the download, and a queued component finishes on the
+          # resume path the boot unit and the wizard's button both use.
+          for check in WIZARD_SELFTEST_PINS=ok WIZARD_SELFTEST_PREFLIGHT=ok \
+                       WIZARD_SELFTEST_RESUME=ok; do
+            if grep -q "$check" qemu-wizard-serial.clean.log; then
+              echo "PASS: $check"
+            else
+              echo "::error::$check is missing: the pinned/resumable install path failed in the guest."
+              grep 'WIZARD_SELFTEST_' qemu-wizard-serial.clean.log || true
+              exit 1
+            fi
+          done
 
       # The offline path for a laptop with no connection: the wizard's
       # "Install from file..." button takes this archive. It is a separate

@@ -26,6 +26,7 @@ shipping empty placeholders.
 | `lumos/wizard/lumos-provision-user` | creates a Guardian/Learner account and its own Hermes home | `/usr/local/lib/lumos/lumos-provision-user` |
 | `lumos/installer/lumos-install-hermes` | installs (and re-installs) Hermes, Ollama and the local model on first run; root, through pkexec | `/usr/local/lib/lumos/lumos-install-hermes` |
 | `lumos/configs/systemd/lumos-setup-wizard.service` | first-boot unit, enabled in `multi-user.target` | `/etc/systemd/system/` |
+| `lumos/configs/systemd/lumos-install-resume.service` | retries the installer's pending queue at boot | `/etc/systemd/system/` |
 | `lumos/configs/xdg/autostart/lumos-setup-wizard.desktop` | launches the wizard in the Xfce session | `/etc/xdg/autostart/` |
 | `lumos/test/lumos-wizard-selftest.sh` | CI-only guest harness that drives the ten screens under Xvfb (`--test-hooks` builds only) | `/usr/local/lib/lumos/lumos-wizard-selftest` |
 | `lumos/test/fixtures/hermes-installer.sh` | CI-only stand-in Hermes installer, so the selftest proves the network install path in a guest with no network | `/usr/local/lib/lumos/test/fixtures/` |
@@ -41,10 +42,11 @@ State is per user in `~/.lumos/` (`setup-state.json`, `setup.log`,
 not a second skill tree. The wizard resumes at the screen it saved, and skips
 itself when it is launched from the live medium rather than an installed system.
 
-Hermes is **not** baked into the image any more. The wizard installs the
-current version on first run through `lumos-install-hermes`, which downloads the
-official installer, records its SHA256, runs it with `--skip-browser`, verifies
-it and records the result in `/var/lib/lumos/install.json`. Ollama and the local
+Hermes is **not** baked into the image any more. The wizard installs a **pinned
+version** on first run through `lumos-install-hermes`, which downloads the
+official installer, verifies its pinned byte size and SHA256 before running it
+with `--skip-browser --commit <pinned sha>`, then records the result in
+`/var/lib/lumos/install.json`. Ollama and the local
 weights go through the same helper. The image therefore only changes when the OS
 or this layer changes, and the user always gets the current agent instead of the
 snapshot of the day the ISO was built. `--with-hermes-bake`, `--with-ollama-bake`
@@ -74,9 +76,10 @@ The nine steps below are Section 12, in order.
    LumOS-v1-FULL.iso --serial-console`.
 6. **Remaster** (inside the script) - unpack ISO, `unsquashfs`, mount
    `/proc /sys /dev /dev/pts`, `policy-rc.d` returning 101, install
-   `xfce4 xfce4-goodies plank vlc cheese python3-gi gir1.2-gtk-3.0` (plus
+   `xfce4 xfce4-goodies plank vlc cheese python3-gi gir1.2-gtk-3.0 zstd` (plus
    `ulauncher`, which left the archive, from its official 5.16.3 `.deb` with the
-   archive tried first)
+   archive tried first; `zstd` is what lets the first-run installer unpack
+   Ollama's release tarball)
    with `--no-install-recommends` (and refuse to continue if `ubuntu-desktop`
    or `gnome-shell` appears; `xfce4-polkit` is installed best-effort so the
    wizard can authenticate pkexec; with `--test-hooks`, `xvfb` joins the set),
@@ -159,10 +162,23 @@ wizard. One extra dark-theme pass captures screens 0 and 5 as
 
 Phase 2 also runs the real `lumos-install-hermes` against the local fixture the
 build installs with `--test-hooks` (`/etc/lumos/install.conf` points it at
-`file:///usr/local/lib/lumos/test/fixtures/hermes-installer.sh`). That proves
-download → hash → run → verify → `install.json` on a guest with no network; only
-the real 2 GB download is out of CI's reach. The job asserts
-`WIZARD_SELFTEST_INSTALLER=ok`. This exercises the real wizard binary and the
+`file:///usr/local/lib/lumos/test/fixtures/hermes-installer.sh`, with the
+fixture's own size and SHA256 written in at build time). Three properties are
+asserted on a guest with no network:
+
+1. `WIZARD_SELFTEST_PINS=ok` - the fixture with a deliberately wrong pinned hash
+   is refused, the installer never runs, and the component is queued.
+2. `WIZARD_SELFTEST_PREFLIGHT=ok` - `--preflight` with
+   `LUMOS_MIN_FREE_MB=99999999` fails before any download and reports
+   "Not enough disk space".
+3. `WIZARD_SELFTEST_RESUME=ok` - `--resume` (the mode both the boot unit and the
+   wizard's **Resume download** button use) installs from the queue, clears
+   `/var/lib/lumos/pending`, and leaves `"installer_verified": true` in
+   `install.json`.
+
+The job asserts all three plus `WIZARD_SELFTEST_INSTALLER=ok`. The real 2 GB
+Hermes download, a reboot in the middle of it, and the 1.5 GB Ollama tarball are
+out of CI's reach; the resume logic around them is what these tests cover. This exercises the real wizard binary and the
 real assets (skills manifest, wallpapers, CSS) from the built squashfs. It does
 not log in to a desktop session, so it does not test the XDG autostart path
 itself - that stays covered by the enabled-unit assertion in the smoke test.
@@ -173,16 +189,52 @@ The ISO carries Xubuntu, the desktop layer and the LumOS layer. These arrive the
 first time the Setup Wizard runs, all through `lumos-install-hermes` (root, via
 pkexec, progress in `/var/lib/lumos/install.status`):
 
-| Component | Roughly | Where |
-| --- | --- | --- |
-| Hermes (official installer, `--skip-browser`) | ~2 GB | `hermes-agent.nousresearch.com/install.sh` |
-| Ollama (CPU runners only) | ~0.4 GB | `ollama.com/install.sh` |
-| Qwen 3.5 0.8B Q4_K_M weights | ~0.53 GB | `hf.co/unsloth/Qwen3.5-0.8B-GGUF` |
+| Component | Pinned to | Download | Where |
+| --- | --- | --- | --- |
+| Hermes (official installer, `--skip-browser`) | `v0.23.6`, installer SHA256 | ~2 GB | `hermes-agent.nousresearch.com/install.sh` |
+| Ollama (release tarball, GPU runners pruned) | `0.40.19`, tarball SHA256 | ~1.5 GB | `github.com/ollama/ollama/releases/.../ollama-linux-amd64.tar.zst` |
+| Qwen 3.5 0.8B Q4_K_M weights | model tag | ~0.53 GB | `hf.co/unsloth/Qwen3.5-0.8B-GGUF` |
 
 Every one of them is optional and skippable: setup finishes offline, the desktop
 works, and Hermes can be added later from the same screen or from Settings. Every
 one of them stays updatable afterwards with `hermes update`, `apt`, or a new
-`ollama pull` - nothing is pinned to the image.
+`ollama pull`.
+
+### Pins, preflight and resumable downloads
+
+A first run that pulls ~4 GB is a first run that gets interrupted, so the
+installer is built around that:
+
+- **Pins** are at the top of `lumos/installer/lumos-install-hermes`:
+  `HERMES_PIN_VERSION` / `HERMES_PIN_COMMIT` / `HERMES_INSTALLER_SHA256` and
+  `OLLAMA_PIN_VERSION` / `OLLAMA_TARBALL_SHA256` (plus byte sizes). Nothing is
+  run before its size and hash match, and there is no "latest installer"
+  fallback. `/etc/lumos/install.conf` can override a pin, but only when the file
+  is owned by root and not group/world-writable.
+- **`scripts/check-install-pins.sh`** runs before every build. It fetches the
+  pinned URLs, compares size and SHA256, checks that the Hermes installer still
+  supports `--commit` / `--skip-browser`, checks that the pinned commit exists,
+  and fails the run with the replacement values. A shipped ISO therefore always
+  carries pins that resolve that day. It is also the first thing to run by hand
+  when a report says an install refuses its download.
+- **Resumable**: partial files live in `/var/lib/lumos/downloads/*.part` and are
+  continued with `curl --continue-at -`, then verified. The finished file is
+  reused when it still matches its pin, so a rerun never re-downloads it. The
+  Ollama tarball is fetched and unpacked by the helper itself (the image ships
+  `zstd`) precisely so its 1.5 GB can resume. The model pull is Ollama's own and
+  resumes through its blob store. Hermes' 2 GB is assembled by its installer, so
+  a rerun resumes at its checkout/stage level rather than byte level.
+- **Preflight**: free space on `/var/lib/lumos` and `/opt` (with 512 MB
+  headroom) and a reachable download host are checked before the download. The
+  wizard runs the same check, plus a connection test, before it asks for a
+  password.
+- **Pending**: a network component is queued in `/var/lib/lumos/pending` before
+  its download starts and removed only when it is installed.
+  `lumos-install-resume.service` (enabled in `multi-user.target`, waits for
+  `network-online.target`, inert on the live medium) runs `--resume`, whose exit
+  code 75 means "still pending". The wizard reads the same queue and shows a
+  **Resume download** button. `/var/lib/lumos/attempts.<component>` stops a
+  hopeless download after three boots instead of retrying it forever.
 
 No connection at all? `scripts/build-hermes-bundle.sh` (run by the workflow as the
 **lumos-hermes-bundle** artifact) produces `hermes-skel.tar.zst`, and the wizard's
@@ -379,9 +431,19 @@ source are in the repository.
   download no longer fails the build: the agent is installed at first run. A
   baked image (`--with-hermes-bake`) still fails loudly if its installer breaks.
 * The first run needs a connection for the agent, the runtime and the weights
-  (about 3 GB in total). That is the trade for a smaller ISO and a current agent;
-  the offline bundle artifact is the answer for a laptop with no network, and
-  setup itself completes without one.
+  (about 4 GB in total: ~2 GB Hermes, ~1.5 GB Ollama, ~0.53 GB weights). That is
+  the trade for a smaller ISO and a pinned, current agent; the offline bundle
+  artifact is the answer for a laptop with no network, and setup itself completes
+  without one. Every download is resumable, verified and queued for the next boot.
+* Pinning has a cost: upstream publishes the Hermes installer on an unversioned
+  URL, so the pin is the installer's bytes plus the agent commit. When Nous
+  republishes that script, an older ISO refuses the online install (by design)
+  until the pin is bumped and a new layer is built; the offline bundle and
+  `hermes update` on an already-installed machine still work. The build-time pin
+  check exists so a release is never cut with a dead pin.
+* The Ollama install path has two branches: the pinned tarball (resumable, used
+  when `zstd` is present, which the image ships) and the pinned installer script
+  as a fallback. Only the tarball branch is exercised by the guest test.
 * If both Hugging Face model references fail, the wizard reports it and the user
   can retry from the same screen or pick a cloud model; nothing else breaks.
 * `BUILD-LOG.txt` is the record of the run. If a build fails, read it before

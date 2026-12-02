@@ -56,13 +56,31 @@ Nothing below is baked into the ISO: the wizard installs each piece through
 `lumos-install-hermes` (root, via pkexec) and records what it fetched in
 `/var/lib/lumos/install.json`.
 
-| Piece | Roughly | Installed by |
-| --- | --- | --- |
-| Hermes (official installer, browser support skipped) | ~2 GB | Setup Wizard, screen "Hermes brain" |
-| Ollama, CPU runners only | ~0.4 GB | Setup Wizard, same screen |
-| Qwen 3.5 0.8B Q4_K_M | ~0.53 GB | Setup Wizard, screen "Pick your brain" |
+| Piece | Pinned to | Download | Installed by |
+| --- | --- | --- | --- |
+| Hermes (official installer, browser support skipped) | `v0.23.6` + installer SHA256 | ~2 GB | Setup Wizard, screen "Hermes brain" |
+| Ollama (release tarball, CPU runners only) | `0.40.19` + SHA256 | ~1.5 GB (about 0.4 GB on disk after the GPU prune) | Setup Wizard, same screen |
+| Qwen 3.5 0.8B Q4_K_M | the model tag | ~0.53 GB | Setup Wizard, screen "Pick your brain" |
 
 All three are optional, skippable and retryable; the desktop works without them.
+
+First-run downloads are built for a laptop on a weak connection:
+
+- **Pinned, not "latest".** Every installer is a fixed version with an expected
+  byte size and SHA256 in the image. The download is checked before anything
+  runs as root; a mismatch is refused and nothing is executed. Bumping a pin is
+  a one-line change and the build refuses to ship a pin that no longer resolves.
+- **Resumable.** A partial download is kept in `/var/lib/lumos/downloads/`, and
+  pressing install again continues it instead of starting the 1.5 GB over.
+  Hermes' own installer keeps its checkout, so its rerun continues the build.
+- **Preflight.** Free disk space and a reachable download host are checked
+  before the first byte, so a full disk or no Wi-Fi is a sentence, not a stall.
+- **Pending, not forgotten.** An interrupted component is queued in
+  `/var/lib/lumos/pending`, retried at the next boot by
+  `lumos-install-resume.service`, and shown in the wizard with a
+  **Resume download** button. After three failed boots it stops retrying and
+  says so instead of looping.
+
 Without a connection you can install the same agent from a file: the
 `lumos-hermes-bundle` artifact contains `hermes-skel.tar.zst`, and the wizard's
 **Install from file...** button takes it from a USB stick.

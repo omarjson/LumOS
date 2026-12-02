@@ -92,24 +92,62 @@ python3 "$WIZARD" --selftest "$SHARE/screenshots" --selftest-until 9 --selftest-
 
 # The finished image ships no Hermes: the agent is installed on first run by
 # lumos-install-hermes. The guest has no network, so the path is proven against
-# the local fixture the build installs with --test-hooks (download -> hash ->
-# run -> verify -> record). A real download is the only part CI cannot cover.
-if [ -x /usr/local/lib/lumos/lumos-install-hermes ] && [ -r /etc/lumos/install.conf ]; then
+# the local fixture the build installs with --test-hooks. That covers the pin
+# check, the disk preflight, the pending queue and resume-after-reboot
+# (download -> hash -> run -> verify -> record); only the real 2 GB fetch and a
+# real reboot in the middle of it are out of CI's reach.
+HELPER=/usr/local/lib/lumos/lumos-install-hermes
+STATUS=/var/lib/lumos/install.status
+PENDING=/var/lib/lumos/pending
+if [ -x "$HELPER" ] && [ -r /etc/lumos/install.conf ]; then
   say "WIZARD_SELFTEST_INSTALLER=start"
   rm -rf /opt/lumos/hermes-skel
-  if /usr/local/lib/lumos/lumos-install-hermes --component hermes \
-       >>"$SHARE/installer.log" 2>&1 \
+  rm -f "$PENDING" "$STATUS" /var/lib/lumos/attempts.*
+  : >"$SHARE/installer.log"
+
+  # 1. A download that does not match its pinned hash is refused before it runs.
+  cp /etc/lumos/install.conf /tmp/lumos-bad-pin.conf
+  printf 'HERMES_INSTALLER_SHA256=%s\n' "$(printf '%064d' 0)" >>/tmp/lumos-bad-pin.conf
+  if "$HELPER" --component hermes --conf /tmp/lumos-bad-pin.conf \
+       >>"$SHARE/installer.log" 2>&1; then
+    say "WIZARD_SELFTEST_PINS=failed wrong-pin-accepted"
+  elif [ -e /opt/lumos/hermes-skel/bin/hermes ]; then
+    say "WIZARD_SELFTEST_PINS=failed installer-ran"
+  elif ! grep -qx hermes "$PENDING" 2>/dev/null; then
+    say "WIZARD_SELFTEST_PINS=failed not-queued"
+  else
+    say "WIZARD_SELFTEST_PINS=ok"
+  fi
+
+  # 2. A full disk is reported before a byte is downloaded.
+  cp /etc/lumos/install.conf /tmp/lumos-no-space.conf
+  printf 'LUMOS_MIN_FREE_MB=99999999\n' >>/tmp/lumos-no-space.conf
+  if "$HELPER" --component hermes --preflight --conf /tmp/lumos-no-space.conf \
+       >>"$SHARE/installer.log" 2>&1; then
+    say "WIZARD_SELFTEST_PREFLIGHT=failed"
+  elif grep -q "Not enough disk space" "$STATUS" 2>/dev/null; then
+    say "WIZARD_SELFTEST_PREFLIGHT=ok"
+  else
+    say "WIZARD_SELFTEST_PREFLIGHT=failed no-reason"
+  fi
+
+  # 3. The queued component finishes on resume, clears the queue and records a
+  #    verified install (the wizard's "Resume download" runs the same mode).
+  if "$HELPER" --resume >>"$SHARE/installer.log" 2>&1 \
      && [ -x /opt/lumos/hermes-skel/bin/hermes ] \
      && /opt/lumos/hermes-skel/bin/hermes --version | grep -q hermes-fixture \
-     && grep -q '"phase":"done"' /var/lib/lumos/install.status \
-     && grep -q '"installer_sha256": "[0-9a-f]' /var/lib/lumos/install.json; then
+     && [ ! -e "$PENDING" ] \
+     && grep -q '"installer_verified": true' /var/lib/lumos/install.json; then
+    say "WIZARD_SELFTEST_RESUME=ok"
     say "WIZARD_SELFTEST_INSTALLER=ok"
   else
+    say "WIZARD_SELFTEST_RESUME=failed"
     say "WIZARD_SELFTEST_INSTALLER=failed"
-    tail -40 /var/lib/lumos/install.log >"$SHARE/installer.log" 2>/dev/null || true
+    tail -40 /var/lib/lumos/install.log >>"$SHARE/installer.log" 2>/dev/null || true
   fi
-  cp -a /var/lib/lumos/install.status "$SHARE/installer-status.json" 2>/dev/null || true
+  cp -a "$STATUS" "$SHARE/installer-status.json" 2>/dev/null || true
   cp -a /var/lib/lumos/install.json "$SHARE/install.json" 2>/dev/null || true
+  rm -f /tmp/lumos-bad-pin.conf /tmp/lumos-no-space.conf
   # Leave the image as it shipped: the screenshots were already taken.
   rm -rf /opt/lumos/hermes-skel
 else
