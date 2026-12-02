@@ -48,8 +48,9 @@ official installer, verifies its pinned byte size and SHA256 before running it
 with `--skip-browser --commit <pinned sha>`, then records the result in
 `/var/lib/lumos/install.json`. Ollama and the local
 weights go through the same helper. The image therefore only changes when the OS
-or this layer changes, and the user always gets the current agent instead of the
-snapshot of the day the ISO was built. `--with-hermes-bake`, `--with-ollama-bake`
+or this layer changes, and the user gets a verified release instead of whatever
+the agent's repository looked like on build day; `hermes update` moves it on
+from there. `--with-hermes-bake`, `--with-ollama-bake`
 and `--with-model-cache` produce the old offline-first image, and
 `scripts/build-hermes-bundle.sh` publishes `hermes-skel.tar.zst` for a laptop
 with no connection.
@@ -260,12 +261,12 @@ This image is as small as the pinned base and the mandatory payload allow:
 | Ollama runtime and weights (downloaded on first run) | 0 GiB in the ISO |
 | LumOS layer (wizard, installer helper, 35 skills, wallpapers, CSS) | ~1 MiB |
 
-Measured, not estimated - run `46760843415`:
+Measured, not estimated - run `46827701283`:
 
 | | |
 | --- | --- |
-| ISO | **4,212,119,552 bytes** (3.92 GiB) |
-| remastered `casper/minimal.squashfs` | 576,192,512 bytes (550 MiB) |
+| ISO | **4,212,123,648 bytes** (3.92 GiB) |
+| remastered `casper/minimal.squashfs` | 576,196,608 bytes (550 MiB) |
 | before the agent left the image | 6,724,503,552 bytes (6.26 GiB) |
 | the first full build | 7,682,344,960 bytes (7.15 GiB) |
 | saved | **2,512,384,000 bytes (2.34 GiB, -37%)** against the previous image |
@@ -432,7 +433,7 @@ source are in the repository.
   baked image (`--with-hermes-bake`) still fails loudly if its installer breaks.
 * The first run needs a connection for the agent, the runtime and the weights
   (about 4 GB in total: ~2 GB Hermes, ~1.5 GB Ollama, ~0.53 GB weights). That is
-  the trade for a smaller ISO and a pinned, current agent; the offline bundle
+  the trade for a smaller ISO and a pinned, verified agent; the offline bundle
   artifact is the answer for a laptop with no network, and setup itself completes
   without one. Every download is resumable, verified and queued for the next boot.
 * Pinning has a cost: upstream publishes the Hermes installer on an unversioned

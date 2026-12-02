@@ -1067,9 +1067,9 @@ class Wizard(Gtk.Window):
                   title="Hermes status")
 
         self.install_state = Gtk.Label(
-            label=("Hermes is fetched once, from the official installer, so this "
-                   "laptop always runs the current version instead of a snapshot "
-                   "of the image. It stays updatable with hermes update."),
+            label=("Hermes is fetched once, from the official installer, at a "
+                   "version this image pins and verifies before it runs, and not "
+                   "from the ISO. It stays updatable with hermes update."),
             xalign=0)
         self.install_state.set_line_wrap(True)
         self.install_progress = Gtk.ProgressBar()
