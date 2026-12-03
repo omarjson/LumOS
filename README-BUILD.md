@@ -250,7 +250,10 @@ installer is built around that:
   hopeless download after three boots instead of retrying it forever.
 
 No connection at all? `scripts/build-hermes-bundle.sh` (run by the workflow as the
-**lumos-hermes-bundle** artifact) produces `hermes-skel.tar.zst`, and the wizard's
+**lumos-hermes-bundle** artifact) is meant to produce `hermes-skel.tar.zst`; the
+step is optional and run `47181742127` shows it currently failing because the
+upstream installer no longer lands at `$HERMES_HOME/bin/hermes`, so the artifact
+holds only the log until that is fixed. The wizard's
 **Install from file...** button takes it from a USB stick:
 
 ```bash
@@ -299,17 +302,19 @@ This image is as small as the pinned base and the mandatory payload allow:
 | Xubuntu 24.04.3 payload (the install base this build rewrites) | ~550 MiB compressed in the ISO |
 | Hermes runtime (downloaded on first run, not in the image) | 0 GiB in the ISO |
 | Ollama runtime and weights (downloaded on first run) | 0 GiB in the ISO |
-| LumOS layer (wizard, installer helper, 35 skills, wallpapers, CSS) | ~1 MiB |
+| LumOS layer (wizard, installer helper, mode/autopilot helpers, Control Center, data packs, 35 skills, wallpapers, CSS) | ~1 MiB |
 
-Measured, not estimated - run `46827701283`:
+Measured, not estimated - run `47181742127` (the run that added headless mode,
+the autopilot and the Control Center):
 
 | | |
 | --- | --- |
-| ISO | **4,212,123,648 bytes** (3.92 GiB) |
-| remastered `casper/minimal.squashfs` | 576,196,608 bytes (550 MiB) |
+| ISO | **4,207,360,000 bytes** (3.92 GiB) |
+| remastered `casper/minimal.squashfs` | 571,432,960 bytes (545 MiB) |
 | before the agent left the image | 6,724,503,552 bytes (6.26 GiB) |
 | the first full build | 7,682,344,960 bytes (7.15 GiB) |
-| saved | **2,512,384,000 bytes (2.34 GiB, -37%)** against the previous image |
+| saved | **2,517,143,552 bytes (2.34 GiB, -37%)** against the previous image |
+| this run vs the previous LumOS image | **4,763,648 bytes (4.5 MiB) smaller**, while also adding sshd and the new layer |
 
 The image is now close to the pinned base's own size (the Xubuntu ISO is
 4,312,426,496 bytes, and our layer is smaller than the install base it replaces):

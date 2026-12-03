@@ -89,9 +89,12 @@ First-run downloads are built for a laptop on a weak connection:
   **Resume download** button. After three failed boots it stops retrying and
   says so instead of looping.
 
-Without a connection you can install the same agent from a file: the
-`lumos-hermes-bundle` artifact contains `hermes-skel.tar.zst`, and the wizard's
-**Install from file...** button takes it from a USB stick.
+Without a connection the intended path is a file: the build's
+`lumos-hermes-bundle` artifact is meant to carry `hermes-skel.tar.zst`, and the
+wizard's **Install from file...** button takes it from a USB stick. That bundle
+is optional in CI and is currently failing against the upstream installer, so
+for now treat a connection (or a `--with-hermes-bake` image) as the reliable
+way to get the agent.
 
 ## Updating
 

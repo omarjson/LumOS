@@ -9,6 +9,8 @@ on:
     paths-ignore:
       - 'docs/**'
       - 'README.md'
+      - 'README-BUILD.md'
+      - 'LumOS-AI-Agent-Prompt.md'
   workflow_dispatch:
   release:
     types: [published]
