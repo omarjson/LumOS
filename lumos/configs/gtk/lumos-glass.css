@@ -434,7 +434,7 @@ scrolledwindow { border: none; }
 }
 
 .lumos-cc-big {
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 600;
   color: #14202f;
 }
@@ -451,7 +451,77 @@ scrolledwindow { border: none; }
 .lumos-cc-footer {
   background-color: rgba(255, 255, 255, 0.82);
   border-top: 1px solid rgba(255, 255, 255, 0.9);
-  padding: 10px 18px;
+  padding: 7px 16px;
+}
+
+/* The Control Center is a 600 px-tall window on the reference device, so it
+ * runs a denser version of the wizard's scale rather than its 26 px titles and
+ * 16 px card padding. */
+.lumos-cc-tabs tab {
+  padding: 6px 14px;
+  margin: 3px 2px 0 2px;
+  font-size: 12px;
+}
+
+.lumos-cc .lumos-page {
+  padding: 14px 18px 18px 18px;
+}
+
+.lumos-cc .lumos-title {
+  font-size: 21px;
+}
+
+.lumos-cc .lumos-lede {
+  font-size: 12px;
+}
+
+.lumos-cc .lumos-card {
+  padding: 10px 13px;
+  border-radius: 14px;
+  margin: 1px 2px 6px 2px;
+  box-shadow: 0 6px 18px rgba(18, 32, 56, 0.08);
+}
+
+.lumos-cc .lumos-eyebrow {
+  font-size: 9px;
+}
+
+spinscale,
+spinbutton {
+  background-image: none;
+  background-color: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(24, 42, 66, 0.14);
+  border-radius: 10px;
+  box-shadow: none;
+  min-height: 26px;
+}
+
+spinbutton entry,
+spinscale entry {
+  background: none;
+  border: none;
+  border-radius: 0;
+  padding: 2px 6px;
+  box-shadow: none;
+  min-height: 22px;
+}
+
+spinbutton button,
+spinscale button {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0 6px;
+  min-height: 20px;
+}
+
+.lumos-dark spinbutton,
+.lumos-dark spinscale {
+  background-color: rgba(14, 22, 34, 0.85);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #eef4fd;
 }
 
 .lumos-dark .lumos-cc-footer {

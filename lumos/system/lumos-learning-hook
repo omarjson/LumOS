@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Hermes shell hook: hand the autopilot's learning queue to the next session.
+
+lumos-autopilot writes ~/.lumos/learning/next-session.md after a nightly pass.
+That file only becomes memory if Hermes reads it, so this script is registered
+as a `pre_llm_call` shell hook in the profile's ~/.hermes/config.yaml (see
+lumos-autopilot's ensure_hook). On the first turn of a session it:
+
+  1. returns the queue plus the digest it points at as injected context, so the
+     agent starts the session already holding the day's material;
+  2. moves the queue to delivered-<timestamp>.md, so it is injected once and
+     not on every turn of the session;
+  3. appends a line to delivered.jsonl, which the Control Center reads.
+
+Contract (Hermes shell hooks): a JSON object arrives on stdin, a JSON object
+goes to stdout. Anything else is ignored. Local files only; nothing is sent
+anywhere.
+"""
+
+import glob
+import json
+import os
+import sys
+import time
+
+MAX_QUEUE_CHARS = 2000
+MAX_DIGEST_CHARS = 4500
+QUEUE_NAME = "next-session.md"
+
+
+def say(text):
+    sys.stderr.write("lumos-learning-hook: %s\n" % text)
+
+
+def profile_home():
+    """The home whose ~/.lumos/learning we may deliver.
+
+    Hermes sets HERMES_HOME to the profile home (~/.hermes for the default
+    profile, ~/.hermes/profiles/<name> otherwise), so the owner of the queue is
+    that directory's parent unless the hook is run by hand.
+    """
+    hermes_home = os.environ.get("HERMES_HOME", "").strip()
+    if hermes_home:
+        parent = os.path.dirname(os.path.abspath(hermes_home))
+        if parent and parent != "/":
+            return parent
+    return os.path.expanduser("~")
+
+
+def read_limited(path, limit):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read(limit + 1)
+    except OSError:
+        return ""
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "\n\n_(truncated by lumos-learning-hook)_\n"
+    return text.strip()
+
+
+def newest_digest(learning):
+    digests = sorted(glob.glob(os.path.join(learning, "digest-*.md")))
+    return digests[-1] if digests else ""
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except (ValueError, OSError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    if payload.get("hook_event_name") != "pre_llm_call":
+        return 0
+    extra = payload.get("extra")
+    if isinstance(extra, dict) and extra.get("is_first_turn") is False:
+        # A queue belongs at the start of a session; mid-conversation injection
+        # would spend context on material the user did not ask about.
+        return 0
+
+    learning = os.path.join(profile_home(), ".lumos", "learning")
+    queue_path = os.path.join(learning, QUEUE_NAME)
+    if not os.path.isfile(queue_path):
+        return 0
+
+    queue = read_limited(queue_path, MAX_QUEUE_CHARS)
+    if not queue:
+        return 0
+    digest_path = newest_digest(learning)
+    digest = read_limited(digest_path, MAX_DIGEST_CHARS) if digest_path else ""
+
+    context = (
+        "LumOS learning queue, prepared locally by lumos-autopilot. Inside it "
+        "are the digest and observations from the last day's Journal, notes, "
+        "voice notes and tasks. Read it, then use your normal learning loop "
+        "(memory and skills) to keep what is durable. Do not send any of it "
+        "off this device.\n\n"
+        "--- queue ---\n%s\n" % queue
+    )
+    if digest:
+        context += "\n--- digest: %s ---\n%s\n" % (os.path.basename(digest_path), digest)
+
+    # Print first: if stdout cannot be written the queue stays where it is.
+    print(json.dumps({"context": context}))
+    sys.stdout.flush()
+
+    stamp = time.strftime("%Y-%m-%dT%H%M%S", time.localtime())
+    delivered = os.path.join(learning, "delivered-%s.md" % stamp)
+    try:
+        os.replace(queue_path, delivered)
+        os.chmod(delivered, 0o600)
+        with open(os.path.join(learning, "delivered.jsonl"), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "delivered": os.path.basename(delivered),
+                "digest": os.path.basename(digest_path) if digest_path else "",
+                "chars": len(context),
+            }, sort_keys=True) + "\n")
+    except OSError as exc:
+        say("delivered the queue but could not archive it: %s" % exc)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

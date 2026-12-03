@@ -66,6 +66,16 @@ LEARN_SOURCES = (
 MAX_FILE_BYTES = 96 * 1024
 MAX_DIGEST_BYTES = 160 * 1024
 LOOKBACK_SECONDS = 36 * 3600
+
+# The queue only becomes learning if Hermes reads it: this hook is registered in
+# the profile's config.yaml and injects the queue on the first turn of the next
+# session, then archives it.
+HOOK_MARKER = "lumos-learning-hook"
+HOOK_CANDIDATES = (
+    os.environ.get("LUMOS_LEARNING_HOOK", "/usr/local/lib/lumos/lumos-learning-hook"),
+    "/opt/lumos/system/lumos-learning-hook",
+)
+AUTO_ACCEPT = "hooks_auto_accept: true"
 STOP_WORDS = {
     "about", "after", "again", "also", "because", "been", "before", "being",
     "between", "could", "does", "doing", "from", "have", "here", "into",
@@ -140,7 +150,9 @@ def read_pending():
 def run(cmd, timeout, user=None, env=None):
     """Run a command with a hard timeout. Returns (rc, output tail)."""
     argv = list(cmd)
-    if user:
+    # Switching users needs root; an unprivileged run (a user learning pass
+    # over their own home, or the test harness) is already that user.
+    if user and os.geteuid() == 0:
         argv = ["runuser", "-u", user, "--"] + argv
     child_env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8")
     if env:
@@ -355,8 +367,8 @@ def learn():
     state = load_state()
     notes = 0
     digests = []
-    for user, home, _hermes in profile_homes():
-        notes_user, digest = learn_one(user, home)
+    for user, home, hermes in profile_homes():
+        notes_user, digest = learn_one(user, home, hermes)
         notes += notes_user
         if digest:
             digests.append({"user": user, "digest": digest, "notes": notes_user})
@@ -369,7 +381,7 @@ def learn():
     return True, "%d new note(s) from %d profile(s)" % (notes, len(digests))
 
 
-def learn_one(user, home):
+def learn_one(user, home, hermes=None):
     learning = os.path.join(home, ".lumos", "learning")
     try:
         os.makedirs(learning, mode=0o700, exist_ok=True)
@@ -471,7 +483,151 @@ def learn_one(user, home):
         log("learn: could not write the next-session queue for %s: %s" % (user, exc))
 
     chown_tree(user, learning)
+    ensure_hook(user, home, hermes)
     return len(new_entries), digest_path
+
+
+def learning_hook():
+    for path in HOOK_CANDIDATES:
+        if path and os.access(path, os.X_OK):
+            return path
+    return ""
+
+
+def _block_last_line(lines, start):
+    """Index just past the last content line of the top-level block at start."""
+    last = start + 1
+    index = start + 1
+    while index < len(lines):
+        line = lines[index]
+        if line.strip() and not line[0].isspace():
+            break
+        if line.strip():
+            last = index + 1
+        index += 1
+    return last
+
+
+def merge_hooks(text, command):
+    """Add a pre_llm_call shell hook to config.yaml text.
+
+    Deliberately conservative: it edits the one block it understands and
+    returns the text unchanged for shapes it cannot extend safely (flow
+    mappings, anchors, pre_llm_call as a mapping). The caller validates the
+    result with `hermes hooks list` and restores the file on rejection.
+    """
+    lines = text.splitlines()
+    entry = "- command: %s" % command
+    block = None
+    for index, line in enumerate(lines):
+        if line.rstrip() == "hooks:":
+            block = index
+            break
+
+    if block is None:
+        merged = lines + [
+            "",
+            "# LumOS: hand the nightly learning queue to the next session.",
+            "hooks:",
+            "  pre_llm_call:",
+            "    " + entry,
+            AUTO_ACCEPT,
+        ]
+    else:
+        end = _block_last_line(lines, block)
+        body = lines[block + 1:end]
+        if any(HOOK_MARKER in line for line in body):
+            merged = lines
+        else:
+            indent = "  "
+            for line in body:
+                if line.strip():
+                    indent = line[:len(line) - len(line.lstrip())]
+                    break
+            target = None
+            for offset, line in enumerate(body):
+                if line.strip().startswith("pre_llm_call:"):
+                    target = block + 1 + offset
+                    break
+            if target is None:
+                merged = (lines[:end] + ["%spre_llm_call:" % indent,
+                                         "%s  %s" % (indent, entry)] + lines[end:])
+            else:
+                key = lines[target].split(":", 1)[0]
+                value = lines[target].split(":", 1)[1].strip()
+                if value == "":
+                    merged = (lines[:target + 1] + ["%s  %s" % (indent, entry)]
+                              + lines[target + 1:])
+                elif value == "[]":
+                    merged = (lines[:target] + [key + ":", "%s  %s" % (indent, entry)]
+                              + lines[target + 1:])
+                elif value.startswith("[") and value.endswith("]"):
+                    inner = value[1:-1].strip()
+                    item = "{command: %s}" % command
+                    merged = (lines[:target]
+                              + [key + ": [%s]" % (inner + ", " + item if inner else item)]
+                              + lines[target + 1:])
+                else:
+                    return text
+
+    if not any(line.startswith("hooks_auto_accept:") for line in merged):
+        merged = merged + [AUTO_ACCEPT]
+    return "\n".join(merged) + "\n"
+
+
+def _write_owned(path, text, user, mode=0o600):
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    account = pwd.getpwnam(user)
+    os.chown(tmp, account.pw_uid, account.pw_gid)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def ensure_hook(user, home, hermes):
+    """Register the learning hook in a profile, verified by Hermes itself.
+
+    Without the agent binary there is nothing to validate against, so the file
+    is left alone; the next pass after Hermes is installed wires it up.
+    """
+    command = learning_hook()
+    if not command:
+        return "hook missing"
+    if not hermes:
+        return "hermes not installed"
+    config = os.path.join(home, ".hermes", "config.yaml")
+    try:
+        with open(config, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        text = ""
+    if HOOK_MARKER in text and "hooks_auto_accept" in text:
+        return "registered"
+    merged = merge_hooks(text, command)
+    if merged == text:
+        return "config shape not supported"
+    try:
+        os.makedirs(os.path.dirname(config), exist_ok=True)
+        backup = config + ".lumos-bak"
+        if not os.path.exists(backup):
+            _write_owned(backup, text, user)
+        _write_owned(config, merged, user)
+    except (OSError, KeyError) as exc:
+        log("learn: could not register the learning hook for %s: %s" % (user, exc))
+        return "write failed"
+
+    rc, out = run([hermes, "hooks", "list"], timeout=120, user=user,
+                  env={"HOME": home, "HERMES_HOME": os.path.join(home, ".hermes")})
+    if rc == 0:
+        log("learn: learning hook registered for %s" % user)
+        return "registered"
+    log("learn: hermes rejected the hook config for %s: %s" % (user, tail(out)))
+    try:
+        _write_owned(config, text, user)
+    except (OSError, KeyError):
+        pass
+    return "hermes rejected the hook config"
 
 
 def chown_tree(user, root):

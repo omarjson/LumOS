@@ -28,6 +28,7 @@ shipping empty placeholders.
 | `lumos/system/lumos-mode` | switches between the desktop and a headless boot (multi-user.target, sshd, gateway) | `/usr/local/bin/lumos-mode` |
 | `lumos/system/lumos-headless` | headless session: access summary on the console, gateway per profile | `/usr/local/lib/lumos/lumos-headless` |
 | `lumos/system/lumos-autopilot` | nightly apt/Hermes updates and the local learning pass | `/usr/local/lib/lumos/lumos-autopilot` |
+| `lumos/system/lumos-learning-hook` | `pre_llm_call` shell hook that hands the learning queue to the next Hermes session, once | `/usr/local/lib/lumos/lumos-learning-hook` |
 | `lumos/control-center/lumos-control-center.py` | the GTK 3 Control Center (status, autopilot, headless, learning) | `/usr/local/bin/lumos-control-center` |
 | `lumos/configs/systemd/lumos-headless.service` | headless session unit, enabled but inert until `lumos-mode headless` | `/etc/systemd/system/` |
 | `lumos/configs/systemd/lumos-autopilot.{service,timer}` | the nightly autopilot pass (03:30, persistent) | `/etc/systemd/system/` |
@@ -38,6 +39,8 @@ shipping empty placeholders.
 | `lumos/test/lumos-wizard-selftest.sh` | CI-only guest harness that drives the ten screens under Xvfb (`--test-hooks` builds only) | `/usr/local/lib/lumos/lumos-wizard-selftest` |
 | `lumos/test/fixtures/hermes-installer.sh` | CI-only stand-in Hermes installer, so the selftest proves the network install path in a guest with no network | `/usr/local/lib/lumos/test/fixtures/` |
 | `lumos/configs/systemd/lumos-selftest.service` | CI-only selftest unit, inert without `lumos.selftest=1` on the kernel command line | `/etc/systemd/system/` |
+| `scripts/test-hermes-bundle.sh` | host test: builds the offline bundle with the fixture installer and runs the launcher from a moved copy | n/a, CI only |
+| `scripts/test-learning-queue.sh` | host test: learn pass, hook registration, one-shot delivery of the queue | n/a, CI only |
 | `lumos/configs/polkit/org.lumos.provision.policy` | lets the wizard create accounts through pkexec | `/usr/share/polkit-1/actions/` |
 | `lumos/skills/lumos/*/SKILL.md` | 35 Hermes skills, one per Section 8 module | `/opt/lumos/skills/lumos/`, then each user's `~/.hermes/skills/lumos/` |
 | `lumos/configs/skills.json` | the toggle list and RAM estimates the wizard shows | `/opt/lumos/configs/` |
@@ -250,11 +253,17 @@ installer is built around that:
   hopeless download after three boots instead of retrying it forever.
 
 No connection at all? `scripts/build-hermes-bundle.sh` (run by the workflow as the
-**lumos-hermes-bundle** artifact) is meant to produce `hermes-skel.tar.zst`; the
-step is optional and run `47181742127` shows it currently failing because the
-upstream installer no longer lands at `$HERMES_HOME/bin/hermes`, so the artifact
-holds only the log until that is fixed. The wizard's
-**Install from file...** button takes it from a USB stick:
+**lumos-hermes-bundle** artifact) produces `hermes-skel.tar.zst`. It points the
+installer at `HERMES_INSTALL_DIR=$STAGE/hermes-skel/hermes-agent` (the variable
+the installer actually reads; `INSTALL_DIR` is its own default and was silently
+ignored), then finds the executable wherever that version puts it and writes one
+relocatable `bin/hermes` launcher for the skeleton. Before packing it moves the
+skeleton to another path and runs `--version` there, so a launcher that only
+works in the staging directory can never reach a USB stick.
+`scripts/test-hermes-bundle.sh` does the same thing locally with the CI fixture
+installer (seconds, no network): build, unpack, run, check the archive layout.
+
+The wizard's **Install from file...** button takes the bundle from a USB stick:
 
 ```bash
 pkexec /usr/local/lib/lumos/lumos-install-hermes --component hermes \
@@ -264,6 +273,11 @@ pkexec /usr/local/lib/lumos/lumos-install-hermes --component hermes \
 The download is never piped straight into a shell: the helper saves the file,
 records its byte size and SHA256 in `/var/lib/lumos/install.log`, and only then
 runs it. `install.json` keeps the resolved version and hash for later auditing.
+The offline path does the same where it can: a `.sha256` beside the archive is
+verified first, the archive's top-level directory is stripped so the tree lands
+directly in `/opt/lumos/hermes-skel`, extraction runs `--no-same-owner` so the
+skeleton stays root-owned, and a tar that exits non-zero fails the install
+instead of being reported as success.
 
 ## Headless mode and the autopilot
 

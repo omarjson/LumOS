@@ -166,6 +166,7 @@ class ControlCenter(Gtk.Window):
         self.set_size_request(760, 480)
         self.set_border_width(0)
         self.get_style_context().add_class("lumos-window")
+        self.get_style_context().add_class("lumos-cc")
         self._syncing = False
         self._busy = False
         self._values = {}
@@ -267,19 +268,24 @@ class ControlCenter(Gtk.Window):
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.get_style_context().add_class("lumos-page")
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_border_width(18)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+        box.set_border_width(14)
         box.pack_start(text_label(title, "lumos-title"), False, False, 0)
-        box.pack_start(text_label(lede, "lumos-lede"), False, False, 0)
+        # A wrapping label only wraps when its parent gives it the width to
+        # wrap in: packed without fill it asks for the whole line and runs off
+        # the right edge of a 1024x600 screen.
+        lede_label = text_label(lede, "lumos-lede")
+        lede_label.set_max_width_chars(96)
+        box.pack_start(lede_label, False, False, 0)
         scroller.add(box)
         scroller.page_box = box
         return scroller
 
-    def _card(self, parent, title):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    def _card(self, parent, title, expand=False):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         card.get_style_context().add_class("lumos-card")
         card.pack_start(text_label(title.upper(), "lumos-eyebrow"), False, False, 0)
-        parent.pack_start(card, False, False, 0)
+        parent.pack_start(card, expand, expand, 0)
         return card
 
     @staticmethod
@@ -299,11 +305,24 @@ class ControlCenter(Gtk.Window):
             "here changes anything without asking for authorization.")
         box = page.page_box
 
-        grid = Gtk.Grid(column_spacing=12, row_spacing=12)
-        grid.set_column_homogeneous(True)
-        box.pack_start(grid, False, False, 0)
+        # Two columns, not one: the four headline cards sit left, the detail
+        # rows and the retry action right. Stacked, they cannot fit 600 px even
+        # before the title, and a half-drawn card above the footer looks broken.
+        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.pack_start(columns, False, False, 0)
 
-        system = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        left.set_size_request(360, -1)
+        columns.pack_start(left, True, True, 0)
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        right.set_size_request(320, -1)
+        columns.pack_start(right, True, True, 0)
+
+        grid = Gtk.Grid(column_spacing=9, row_spacing=9)
+        grid.set_column_homogeneous(True)
+        left.pack_start(grid, False, False, 0)
+
+        system = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         system.get_style_context().add_class("lumos-card")
         system.pack_start(text_label("SYSTEM", "lumos-eyebrow"), False, False, 0)
         self._values["host"] = text_label("...", "lumos-cc-big")
@@ -312,7 +331,7 @@ class ControlCenter(Gtk.Window):
         system.pack_start(self._values["system_detail"], False, False, 0)
         grid.attach(system, 0, 0, 1, 1)
 
-        first_run = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        first_run = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         first_run.get_style_context().add_class("lumos-card")
         first_run.pack_start(text_label("FIRST RUN", "lumos-eyebrow"), False, False, 0)
         self._values["brain"] = text_label("...", "lumos-cc-big")
@@ -321,7 +340,7 @@ class ControlCenter(Gtk.Window):
         first_run.pack_start(self._values["brain_detail"], False, False, 0)
         grid.attach(first_run, 1, 0, 1, 1)
 
-        autopilot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        autopilot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         autopilot.get_style_context().add_class("lumos-card")
         autopilot.pack_start(text_label("AUTOPILOT", "lumos-eyebrow"), False, False, 0)
         self._values["autopilot"] = text_label("...", "lumos-cc-big")
@@ -330,7 +349,7 @@ class ControlCenter(Gtk.Window):
         autopilot.pack_start(self._values["autopilot_detail"], False, False, 0)
         grid.attach(autopilot, 0, 1, 1, 1)
 
-        mode = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        mode = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         mode.get_style_context().add_class("lumos-card")
         mode.pack_start(text_label("MODE", "lumos-eyebrow"), False, False, 0)
         self._values["mode"] = text_label("...", "lumos-cc-big")
@@ -339,7 +358,7 @@ class ControlCenter(Gtk.Window):
         mode.pack_start(self._values["mode_detail"], False, False, 0)
         grid.attach(mode, 1, 1, 1, 1)
 
-        details = self._card(box, "Details")
+        details = self._card(right, "Details")
         for key, label in (
             ("memory", "Memory"),
             ("disk", "Disk"),
@@ -359,7 +378,7 @@ class ControlCenter(Gtk.Window):
         resume.connect("clicked", lambda _b: self.run_privileged(
             [INSTALLER, "--resume"], "Resume finished", timeout=7200))
         actions.pack_end(resume, False, False, 0)
-        box.pack_start(actions, False, False, 0)
+        right.pack_start(actions, False, False, 0)
         return page
 
     def _build_autopilot_page(self):
@@ -397,11 +416,22 @@ class ControlCenter(Gtk.Window):
         self._values["learn_last"] = text_label("...", "lumos-footnote")
         learn_card.pack_start(self._values["learn_last"], False, False, 0)
 
-        schedule = self._card(box, "Update interval")
+        # The last two cards share a row: stacked they push "Run now" under
+        # the footer on a 600 px screen.
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        bottom.set_homogeneous(True)
+        bottom.set_hexpand(True)
+        bottom.set_halign(Gtk.Align.FILL)
+        box.pack_start(bottom, False, False, 0)
+
+        schedule = self._card(bottom, "Update interval", expand=True)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         row.pack_start(text_label("Check for updates every", "lumos-status"), False, False, 0)
         spin = Gtk.SpinButton.new_with_range(1, 168, 1)
         spin.set_value(24)
+        spin.set_width_chars(3)
+        spin.set_max_width_chars(4)
+        spin.set_valign(Gtk.Align.CENTER)
         self._interval = spin
         row.pack_start(spin, False, False, 0)
         row.pack_start(text_label("hours", "lumos-status"), False, False, 0)
@@ -413,7 +443,7 @@ class ControlCenter(Gtk.Window):
         row.pack_end(apply, False, False, 0)
         schedule.pack_start(row, False, False, 0)
 
-        run_card = self._card(box, "Run now")
+        run_card = self._card(bottom, "Run now", expand=True)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         update_now = Gtk.Button(label="Update now")
         update_now.get_style_context().add_class("lumos-secondary")
@@ -443,7 +473,16 @@ class ControlCenter(Gtk.Window):
             "The desktop and every app stay installed; only what boots changes.")
         box = page.page_box
 
-        card = self._card(box, "Boot mode")
+        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.pack_start(columns, False, False, 0)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        left.set_size_request(330, -1)
+        columns.pack_start(left, True, True, 0)
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        right.set_size_request(330, -1)
+        columns.pack_start(right, True, True, 0)
+
+        card = self._card(left, "Boot mode")
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         row.pack_start(text_label(
             "Boot without a desktop (multi-user.target)", "lumos-card-title"), True, True, 0)
@@ -453,12 +492,14 @@ class ControlCenter(Gtk.Window):
         row.pack_end(switch, False, False, 0)
         card.pack_start(row, False, False, 0)
         self._switches["headless"] = switch
-        card.pack_start(text_label(
+        note = text_label(
             "Headless enables sshd and starts the Hermes gateway for each profile. "
             "It applies at the next boot; the desktop is one command away.",
-            "lumos-status"), False, False, 0)
+            "lumos-status")
+        note.set_max_width_chars(96)
+        card.pack_start(note, True, True, 0)
 
-        details = self._card(box, "Access")
+        details = self._card(right, "Access")
         for key, label in (
             ("mode_now", "Current mode"),
             ("ssh", "SSH"),
@@ -467,7 +508,7 @@ class ControlCenter(Gtk.Window):
         ):
             self._values[key] = self._value_row(details, key, label)
 
-        tips = self._card(box, "What still works")
+        tips = self._card(right, "What still works")
         for tip in (
             "SSH and the phone gateway: the agent runs on this machine, not in the cloud.",
             "The nightly autopilot update and learning pass.",
@@ -476,12 +517,14 @@ class ControlCenter(Gtk.Window):
         ):
             tips.pack_start(text_label("- " + tip, "lumos-status"), False, False, 0)
 
-        box.pack_start(text_label(
+        footer = self._card(left, "From a terminal")
+        footer_note = text_label(
             "The switch asks for authorization and saves the mode; it applies at the "
-            "next boot. The same thing is one command in a terminal:",
-            "lumos-footnote"), False, False, 0)
-        box.pack_start(text_label("    sudo lumos-mode headless    # or: sudo lumos-mode desktop",
-                                  "lumos-mono"), False, False, 0)
+            "next boot. The same thing is one command:", "lumos-footnote")
+        footer_note.set_max_width_chars(64)
+        footer.pack_start(footer_note, False, False, 0)
+        footer.pack_start(text_label("sudo lumos-mode headless", "lumos-mono"), False, False, 0)
+        footer.pack_start(text_label("sudo lumos-mode desktop", "lumos-mono"), False, False, 0)
         return page
 
     def _build_learn_page(self):
@@ -605,8 +648,15 @@ class ControlCenter(Gtk.Window):
                 "No learning pass yet. The autopilot writes here after the first night, "
                 "or use Learning pass now on the Autopilot tab.")
             return
-        self._values["digest_status"].set_text(
-            "%d observation(s) recorded locally. Nothing was uploaded." % observations)
+        queue = os.path.join(LEARNING_DIR, "next-session.md")
+        delivered = sorted(glob.glob(os.path.join(LEARNING_DIR, "delivered-*.md")),
+                           reverse=True)
+        state = "%d observation(s) recorded locally. Nothing was uploaded." % observations
+        if os.path.exists(queue):
+            state += " The queue is waiting for the next Hermes session."
+        elif delivered:
+            state += " Last queue delivered: %s." % os.path.basename(delivered[0])[10:-3]
+        self._values["digest_status"].set_text(state)
         if not digests:
             self.digest_box.pack_start(text_label("No digest yet.", "lumos-footnote"), False, False, 0)
             return

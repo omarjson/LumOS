@@ -89,12 +89,14 @@ First-run downloads are built for a laptop on a weak connection:
   **Resume download** button. After three failed boots it stops retrying and
   says so instead of looping.
 
-Without a connection the intended path is a file: the build's
-`lumos-hermes-bundle` artifact is meant to carry `hermes-skel.tar.zst`, and the
-wizard's **Install from file...** button takes it from a USB stick. That bundle
-is optional in CI and is currently failing against the upstream installer, so
-for now treat a connection (or a `--with-hermes-bake` image) as the reliable
-way to get the agent.
+Without a connection the path is a file: the build's `lumos-hermes-bundle`
+artifact carries `hermes-skel.tar.zst`, and the wizard's **Install from file...**
+button takes it from a USB stick. The bundle holds the agent tree plus one
+relocatable `bin/hermes` launcher, so it keeps working after it is extracted
+anywhere; `lumos-install-hermes` checks the `.sha256` beside it, strips the
+archive's top-level directory and refuses a copy that does not match.
+`bash scripts/test-hermes-bundle.sh` builds and runs one with the CI fixture
+installer, with no network and no 2 GB download.
 
 ## Updating
 
@@ -119,7 +121,11 @@ only local files; every change goes through `pkexec` and asks for authorization:
 | Status | host, RAM, disk, address, first-run record and pins, pending downloads, mode |
 | Autopilot | auto-update and auto-learning switches, interval, update/learn now |
 | Headless | switch boot mode, show SSH and gateway access details |
-| Learn | the nightly digests, observation count and a small offline reference |
+| Learn | the nightly digests, the queue state, observation count and a small offline reference |
+
+The window is laid out for 1024x600 (the reference laptop): headline cards and
+detail rows sit side by side instead of stacking past the footer, and the pages
+that fit are meant to fit without scrolling.
 
 **Autopilot** is `lumos-autopilot.timer`, nightly at 03:30 with a random delay
 and `Persistent=true` (a machine that was off runs the pass once at the next
@@ -130,12 +136,21 @@ boot):
   failure is recorded, not retried in a loop.
 - A learning pass that reads only the last day of each profile's own Journal,
   notes, voice notes and tasks, writes a deduplicated digest and a next-session
-  queue to `~/.lumos/learning/`, and records keyword observations. Hermes' own
-  learning loop consumes the queue; nothing is uploaded and no memory is
-  invented. State is in `/var/lib/lumos/autopilot.json`.
+  queue to `~/.lumos/learning/`, and records keyword observations. Nothing is
+  uploaded and no memory is invented. State is in
+  `/var/lib/lumos/autopilot.json`.
+- The queue is actually consumed: the pass registers
+  `/usr/local/lib/lumos/lumos-learning-hook` as a `pre_llm_call` shell hook in
+  that profile's `~/.hermes/config.yaml` (with `hooks_auto_accept: true`, and
+  validated with `hermes hooks list` before the edit is kept). On the first turn
+  of the next session the hook injects the queue and its digest as context, then
+  moves the queue to `delivered-<timestamp>.md` and logs it in
+  `delivered.jsonl`, so it is handed over once and not on every turn. The Learn
+  tab shows whether the queue is waiting or has been delivered.
 
 Both jobs are on by default and can be switched off in the Control Center or with
-`lumos-autopilot set update off` / `set learn off`.
+`lumos-autopilot set update off` / `set learn off`. The hook and the queue are
+tested end to end by `bash scripts/test-learning-queue.sh`.
 
 **Headless** is for a general-purpose low-power box that lives without a screen:
 

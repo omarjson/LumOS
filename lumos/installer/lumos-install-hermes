@@ -378,10 +378,46 @@ download() {
 }
 
 hermes_binary() {
-  for candidate in "$SKEL/bin/hermes" "$SKEL/hermes" /usr/local/bin/hermes; do
+  # The installer keeps the agent tree in $HERMES_HOME/hermes-agent with its
+  # own launchers in .hermes/bin, and publishes the command in ~/.local/bin.
+  # An offline bundle instead ships a relocatable bin/hermes at the root.
+  for candidate in "$SKEL/bin/hermes" "$SKEL/hermes" \
+                   "$SKEL/hermes-agent/.hermes/bin/hermes" \
+                   "$SKEL/hermes-agent/hermes" /usr/local/bin/hermes; do
     if [ -x "$candidate" ]; then printf '%s' "$candidate"; return 0; fi
   done
   return 1
+}
+
+# Profiles are provisioned by copying $SKEL into ~/.hermes, so the skeleton
+# needs one entry point that resolves the tree from its own location instead of
+# the absolute build path. Same launcher scripts/build-hermes-bundle.sh writes.
+write_launcher() {
+  tree=$1
+  install -d -m 0755 "$SKEL/bin"
+  cat >"$SKEL/bin/hermes" <<'WRAPPER'
+#!/bin/sh
+set -u
+self=$0
+case "$self" in
+  */*) root=$(CDPATH= cd -- "$(dirname -- "$self")/.." 2>/dev/null && pwd) ;;
+  *)   root=${HERMES_HOME:-$HOME/.hermes} ;;
+esac
+: "${HERMES_HOME:=$root}"
+export HERMES_HOME
+for candidate in \
+  "$root/hermes-agent/.hermes/bin/hermes" \
+  "$root/hermes-agent/hermes" \
+  "$root/hermes"; do
+  if [ -x "$candidate" ]; then
+    exec "$candidate" "$@"
+  fi
+done
+printf 'lumos: no hermes executable under %s\n' "$root" >&2
+exit 127
+WRAPPER
+  chmod 0755 "$SKEL/bin/hermes"
+  log "wrote relocatable launcher $SKEL/bin/hermes (tree: $tree)"
 }
 
 write_record() {
@@ -413,12 +449,38 @@ install_from_archive() {
   archive=$1
   [ -f "$archive" ] || { status failed 100 "No such file: $archive"; return 1; }
   status install 55 "Installing Hermes from $(basename "$archive")..."
+  # A bundle published by scripts/build-hermes-bundle.sh comes with a .sha256
+  # beside it; check it when it is there, so a truncated USB copy is refused
+  # before anything is unpacked over the live skeleton.
+  if [ -f "$archive.sha256" ]; then
+    wanted=$(cut -d' ' -f1 "$archive.sha256" 2>/dev/null | head -n 1)
+    if [ -n "$wanted" ] && ! sha_matches "$archive" "$wanted"; then
+      status failed 100 "The bundle does not match its .sha256 file, so it was not installed. Copy it again."
+      return 1
+    fi
+    if [ -n "$wanted" ]; then
+      installer_sha=$wanted
+      log "offline bundle verified: sha256 $wanted"
+    fi
+  else
+    log "offline bundle has no .sha256 beside it; installing without a checksum"
+  fi
+
+  # The bundle archives one top-level directory (hermes-skel/); strip it so the
+  # tree lands directly in $SKEL and not in $SKEL/hermes-skel. --no-same-owner
+  # keeps the skeleton root-owned even when the archive was built by a user, so
+  # a failure here means a damaged archive, never an ownership warning.
+  rc=0
   case "$archive" in
-    *.tar.zst) tar --zstd -xf "$archive" -C "$SKEL" ;;
-    *.tar.xz)  tar -xJf "$archive" -C "$SKEL" ;;
-    *.tar.gz|*.tgz) tar -xzf "$archive" -C "$SKEL" ;;
+    *.tar.zst) tar --zstd --no-same-owner -xf "$archive" -C "$SKEL" --strip-components=1 || rc=$? ;;
+    *.tar.xz)  tar -xJ --no-same-owner -f "$archive" -C "$SKEL" --strip-components=1 || rc=$? ;;
+    *.tar.gz|*.tgz) tar -xz --no-same-owner -f "$archive" -C "$SKEL" --strip-components=1 || rc=$? ;;
     *) status failed 100 "Unsupported archive: $archive (use .tar.zst)"; return 1 ;;
   esac
+  if [ "$rc" -ne 0 ]; then
+    status failed 100 "The bundle could not be unpacked (tar exited $rc). Copy it again, or use the Setup Wizard's download."
+    return 1
+  fi
   return 0
 }
 
@@ -444,8 +506,11 @@ install_hermes() {
     # Playwright's Chromium; `hermes pm install chromium` adds it later.
     # --commit pins the agent the installer checks out; a rerun resumes its
     # existing checkout and stages instead of starting the 2 GB build over.
+    # HERMES_INSTALL_DIR is the variable the installer reads; INSTALL_DIR is
+    # its internal default and is ignored when passed, which used to leave the
+    # tree in $SKEL/hermes-agent while the command went to /root/.local/bin.
     if ! env HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-         HERMES_HOME="$SKEL" INSTALL_DIR="$SKEL" \
+         HERMES_HOME="$SKEL" HERMES_INSTALL_DIR="$SKEL/hermes-agent" \
          bash "$installer" --skip-browser --non-interactive \
          --commit "$HERMES_PIN_COMMIT" >>"$LOG" 2>&1; then
       status failed 100 "The Hermes installer failed. The download and its checkout are kept, so retrying (or the next boot) continues where it stopped. See $LOG."
@@ -457,6 +522,10 @@ install_hermes() {
   [ -d "$SKEL" ] || { status failed 100 "The installer did not create $SKEL"; return 1; }
   chmod -R a+rX "$SKEL"
   bin=$(hermes_binary) || { status failed 100 "No hermes executable in $SKEL"; return 1; }
+  if [ "$bin" != "$SKEL/bin/hermes" ]; then
+    write_launcher "$bin"
+    bin="$SKEL/bin/hermes"
+  fi
   version=$(env HOME=/root HERMES_HOME="$SKEL" timeout 120 "$bin" --version 2>&1 | tail -1 || true)
   [ -n "$version" ] || version=unknown
   log "hermes version: $version (pin $HERMES_PIN_VERSION)"

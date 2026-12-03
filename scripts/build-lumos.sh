@@ -343,6 +343,7 @@ for required in \
   opt/lumos/system/lumos-mode \
   opt/lumos/system/lumos-headless \
   opt/lumos/system/lumos-autopilot \
+  opt/lumos/system/lumos-learning-hook \
   opt/lumos/configs/systemd/lumos-headless.service \
   opt/lumos/configs/systemd/lumos-autopilot.service \
   opt/lumos/configs/systemd/lumos-autopilot.timer \
@@ -378,6 +379,10 @@ install -m 0755 "$ROOTFS/opt/lumos/system/lumos-headless" \
   "$ROOTFS/usr/local/lib/lumos/lumos-headless"
 install -m 0755 "$ROOTFS/opt/lumos/system/lumos-autopilot" \
   "$ROOTFS/usr/local/lib/lumos/lumos-autopilot"
+# The pre_llm_call shell hook lumos-autopilot registers in each profile: it is
+# what turns the nightly queue into context for the next session.
+install -m 0755 "$ROOTFS/opt/lumos/system/lumos-learning-hook" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-learning-hook"
 install -m 0755 "$ROOTFS/opt/lumos/control-center/lumos-control-center.py" \
   "$ROOTFS/usr/local/bin/lumos-control-center"
 install -d -m 0755 "$ROOTFS/etc/lumos" "$ROOTFS/usr/share/lumos/data" \
@@ -465,7 +470,14 @@ chroot "$ROOTFS" /usr/local/lib/lumos/lumos-autopilot status >>"$LOG_FILE" 2>&1 
   || die "lumos-autopilot status failed inside the image"
 log "AUTOPILOT_STATUS=ok"
 chroot "$ROOTFS" python3 -m py_compile /usr/local/bin/lumos-control-center \
-  >>"$LOG_FILE" 2>&1 || die "the Control Center does not compile inside the image"
+  /usr/local/lib/lumos/lumos-learning-hook \
+  >>"$LOG_FILE" 2>&1 || die "the Control Center or the learning hook does not compile inside the image"
+# Empty stdin is the normal case for a hook that has nothing to deliver: it must
+# exit 0 and print nothing, never fail an agent turn.
+hook_out=$(chroot "$ROOTFS" /usr/local/lib/lumos/lumos-learning-hook </dev/null 2>>"$LOG_FILE") \
+  || die "the learning hook failed on empty input inside the image"
+[ -z "$hook_out" ] || die "the learning hook printed something without a queue"
+log "LEARNING_HOOK=ok"
 rm -rf -- "$ROOTFS/usr/local/bin/__pycache__"
 chroot "$ROOTFS" python3 -c 'import json; [json.load(open(p)) for p in ("/usr/share/lumos/data/reference.json", "/usr/share/lumos/data/radio-stations.json")]' \
   >>"$LOG_FILE" 2>&1 || die "the LumOS data packs are not valid JSON"

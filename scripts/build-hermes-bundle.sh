@@ -18,11 +18,14 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 
 OUT_DIR="$REPO_ROOT/bundle"
-LOG_FILE="$REPO_ROOT/BUNDLE-LOG.txt"
+LOG_FILE="${LUMOS_BUNDLE_LOG:-$REPO_ROOT/BUNDLE-LOG.txt}"
 SKIP_PRUNE=0
 STAGE="${LUMOS_BUNDLE_STAGE:-/tmp/lumos-hermes-bundle}"
 NAME="hermes-skel"
 INSTALLER_URL="https://hermes-agent.nousresearch.com/install.sh"
+# A local script instead of the downloaded one, so the bundle path can be
+# exercised without a 2 GB network install (scripts/test-hermes-bundle.sh).
+INSTALLER_SOURCE="${LUMOS_BUNDLE_INSTALLER:-}"
 
 usage() {
   sed -n '9,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -43,6 +46,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT_DIR="${2:?--out needs a path}"; shift 2 ;;
     --stage) STAGE="${2:?--stage needs a path}"; shift 2 ;;
+    --installer) INSTALLER_SOURCE="${2:?--installer needs a path}"; shift 2 ;;
     --skip-prune) SKIP_PRUNE=1; shift ;;
     -h|--help) usage 0 ;;
     *) printf 'Unknown option: %s\n\n' "$1" >&2; usage 1 ;;
@@ -58,23 +62,89 @@ log "stage=$STAGE out=$OUT_DIR"
 rm -rf -- "$STAGE"
 mkdir -p -- "$STAGE/$NAME"
 
-log "installing Hermes into the staging skeleton with the official installer (--skip-browser)"
-curl -fsSL --retry 3 --retry-delay 5 --retry-connrefused \
-  --connect-timeout 30 -o "$STAGE/install.sh" "$INSTALLER_URL" \
-  || die "could not download the Hermes installer"
+log "installing Hermes into the staging skeleton with the installer (--skip-browser)"
+# A throwaway HOME: the installer writes a PATH line into ~/.bashrc/.profile and
+# publishes its command in ~/.local/bin, and none of that belongs in the real
+# root home (or in a runner that is not root).
+BUNDLE_HOME="$STAGE/home"
+rm -rf -- "$BUNDLE_HOME"
+mkdir -p -- "$BUNDLE_HOME"
+if [ -n "$INSTALLER_SOURCE" ]; then
+  [ -f "$INSTALLER_SOURCE" ] || die "no installer at $INSTALLER_SOURCE"
+  cp -- "$INSTALLER_SOURCE" "$STAGE/install.sh"
+  log "installer: local copy of $INSTALLER_SOURCE"
+else
+  curl -fsSL --retry 3 --retry-delay 5 --retry-connrefused \
+    --connect-timeout 30 -o "$STAGE/install.sh" "$INSTALLER_URL" \
+    || die "could not download the Hermes installer"
+fi
 sha256sum "$STAGE/install.sh" | tee -a "$LOG_FILE" >"$STAGE/installer.sha256"
 
-if ! env HOME=/root LANG=C.UTF-8 HERMES_HOME="$STAGE/$NAME" INSTALL_DIR="$STAGE/$NAME" \
-     bash "$STAGE/install.sh" --skip-browser 2>&1 | tee -a "$LOG_FILE"; then
+# The installer reads HERMES_INSTALL_DIR (or --dir); INSTALL_DIR is just its
+# own local variable and is silently ignored, which used to leave the tree in
+# $HERMES_HOME/hermes-agent and the command in $HOME/.local/bin. Point both at
+# the staging skeleton explicitly.
+if ! env HOME="$BUNDLE_HOME" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+     HERMES_HOME="$STAGE/$NAME" HERMES_INSTALL_DIR="$STAGE/$NAME/hermes-agent" \
+     bash "$STAGE/install.sh" --skip-browser --non-interactive 2>&1 | tee -a "$LOG_FILE"; then
   die "Hermes installer failed while building the bundle"
 fi
 
-[ -x "$STAGE/$NAME/bin/hermes" ] || [ -x "$STAGE/$NAME/hermes" ] \
-  || die "the installer produced no hermes executable"
+# Where the installer puts the executable differs by version: the agent tree
+# keeps its launchers in hermes-agent/.hermes/bin, and the installer also
+# publishes a command in ~/.local/bin. Find any of them, then give the skeleton
+# one relocatable entry point at bin/hermes, because the whole skeleton is
+# copied to a different path on the target machine.
+found=""
+for candidate in "$STAGE/$NAME/bin/hermes" "$STAGE/$NAME/hermes" \
+                 "$STAGE/$NAME/hermes-agent/.hermes/bin/hermes" \
+                 "$STAGE/$NAME/hermes-agent/hermes" \
+                 "$BUNDLE_HOME/.local/bin/hermes"; do
+  if [ -x "$candidate" ]; then
+    found="$candidate"
+    break
+  fi
+done
+[ -n "$found" ] || die "the installer produced no hermes executable under $STAGE/$NAME"
+log "hermes executable: $found"
+
+if [ "$found" != "$STAGE/$NAME/bin/hermes" ]; then
+  mkdir -p -- "$STAGE/$NAME/bin"
+  cat >"$STAGE/$NAME/bin/hermes" <<'WRAPPER'
+#!/bin/sh
+# LumOS skeleton launcher. The staging tree is copied to ~/.hermes (or used in
+# place at /opt/lumos/hermes-skel), so resolve the tree from this script's own
+# location instead of the absolute path it was built under.
+set -u
+self=$0
+case "$self" in
+  */*) root=$(CDPATH= cd -- "$(dirname -- "$self")/.." 2>/dev/null && pwd) ;;
+  *)   root=${HERMES_HOME:-$HOME/.hermes} ;;
+esac
+: "${HERMES_HOME:=$root}"
+export HERMES_HOME
+for candidate in \
+  "$root/hermes-agent/.hermes/bin/hermes" \
+  "$root/hermes-agent/hermes" \
+  "$root/hermes"; do
+  if [ -x "$candidate" ]; then
+    exec "$candidate" "$@"
+  fi
+done
+printf 'lumos: no hermes executable under %s\n' "$root" >&2
+exit 127
+WRAPPER
+  chmod 0755 "$STAGE/$NAME/bin/hermes"
+  log "wrote relocatable launcher $STAGE/$NAME/bin/hermes"
+fi
 
 if [ "$SKIP_PRUNE" -eq 0 ]; then
   # The same pruning the baked image used to do: developer material a shipped
   # runtime never runs. The tree is verified with `hermes --version` afterwards.
+  # The agent tree is hermes-agent/ under the skeleton; older installers put it
+  # at the root, so prune whichever tree exists.
+  TREE="$STAGE/$NAME/hermes-agent"
+  [ -d "$TREE" ] || TREE="$STAGE/$NAME"
   before="$(du -sx --block-size=1 "$STAGE/$NAME" | cut -f1)"
   find "$STAGE/$NAME" -type d -name __pycache__ -prune -exec rm -rf -- {} + 2>/dev/null || true
   find "$STAGE/$NAME" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
@@ -82,10 +152,10 @@ if [ "$SKIP_PRUNE" -eq 0 ]; then
        -o -name .mypy_cache -o -name .ruff_cache -o -name .npm \
        -o -name .yarn -o -name .pnpm-store \) -prune -exec rm -rf -- {} + 2>/dev/null || true
   find "$STAGE/$NAME" -type f \( -name '*.log' -o -name '*.log.[0-9]' -o -name '.DS_Store' \) -delete 2>/dev/null || true
-  rm -rf -- "$STAGE/$NAME/hermes-agent/tests" "$STAGE/$NAME/hermes-agent/website" 2>/dev/null || true
-  find "$STAGE/$NAME/tools" -maxdepth 1 -type d -name 'fetch-*' -prune -exec rm -rf -- {} + 2>/dev/null || true
-  find "$STAGE/$NAME/tools" -maxdepth 3 -type f -name ffplay -delete 2>/dev/null || true
-  find "$STAGE/$NAME/tools" -maxdepth 2 -type d -name 'node-*' \
+  rm -rf -- "$TREE/tests" "$TREE/website" 2>/dev/null || true
+  find "$TREE/tools" -maxdepth 1 -type d -name 'fetch-*' -prune -exec rm -rf -- {} + 2>/dev/null || true
+  find "$TREE/tools" -maxdepth 3 -type f -name ffplay -delete 2>/dev/null || true
+  find "$TREE/tools" -maxdepth 2 -type d -name 'node-*' \
     -prune -exec sh -c 'rm -rf -- "$1/include"' sh {} \; 2>/dev/null || true
   after="$(du -sx --block-size=1 "$STAGE/$NAME" | cut -f1)"
   log "SIZE hermes bundle pruned $(( (before - after) / 1024 / 1024 )) MB"
@@ -93,9 +163,20 @@ fi
 
 chmod -R a+rX "$STAGE/$NAME"
 bin="$STAGE/$NAME/bin/hermes"
-[ -x "$bin" ] || bin="$STAGE/$NAME/hermes"
-version="$(env HOME=/root HERMES_HOME="$STAGE/$NAME" timeout 120 "$bin" --version 2>&1 | tail -1 || true)"
+version="$(env HOME="$BUNDLE_HOME" HERMES_HOME="$STAGE/$NAME" timeout 120 "$bin" --version 2>&1 | tail -1 || true)"
 log "bundle hermes version: ${version:-unknown}"
+
+# Prove the launcher survives being moved: the archive is extracted somewhere
+# else on the target, so run the version check from a copy at another path.
+check="$(mktemp -d)"
+if timeout 180 cp -a "$STAGE/$NAME" "$check/moved" \
+   && env HOME="$BUNDLE_HOME" HERMES_HOME="$check/moved" timeout 120 \
+        "$check/moved/bin/hermes" --version >/dev/null 2>&1; then
+  log "relocated launcher check: ok"
+else
+  die "the skeleton launcher does not run after being moved to another path"
+fi
+rm -rf -- "$check"
 
 ARCHIVE="$OUT_DIR/hermes-skel.tar.zst"
 log "writing $ARCHIVE (zstd -19)"
