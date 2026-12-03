@@ -15,6 +15,13 @@ desktop.
 - **Size:** 4.2 GB, the ISO carries the OS and the LumOS layer only. The agent,
   the runtime and the weights are installed over the network on first run, so the
   image only changes when the OS or this layer changes.
+- **Modes:** the same image boots to the Xfce desktop, or headless to a console
+  with `sshd` and the Hermes gateway - for a mini PC, a server or a laptop with
+  a broken screen. One command switches between them.
+- **Autopilot:** nightly `apt` and `hermes update`, plus a local learning pass
+  that turns the day's Journal and notes into a digest for the next session.
+- **Control Center:** one glass window for status, mode, autopilot, first-run
+  downloads and the learning digests.
 
 The build spec is [`LumOS-AI-Agent-Prompt.md`](LumOS-AI-Agent-Prompt.md); the
 pipeline is described in [`README-BUILD.md`](README-BUILD.md).
@@ -45,7 +52,8 @@ release assets of 2 GiB or more.
    language and accessibility, Wi-Fi, Guardian and Learner profiles, the Hermes
    brain, the gateway, the model, skills, appearance, backup and privacy, then
    finish. It saves after every screen, so a reboot resumes where you stopped,
-   and every step can be skipped.
+   and every step can be skipped. Afterwards the Control Center is in the menu
+   and on the dock for status, updates, learning and headless mode.
 
 On a 3 GB dv6, expect the desktop in a couple of minutes and setup to take about
 ten - plus the download in step 5 below.
@@ -98,6 +106,51 @@ That is the whole point of the split: Ubuntu updates the machine, Hermes updates
 itself, and a new LumOS ISO is only needed for a new base or a new version of
 this layer.
 
+## Autopilot, headless and the Control Center
+
+**LumOS Control Center** is in the applications menu and on the dock. It reads
+only local files; every change goes through `pkexec` and asks for authorization:
+
+| Tab | What it does |
+| --- | --- |
+| Status | host, RAM, disk, address, first-run record and pins, pending downloads, mode |
+| Autopilot | auto-update and auto-learning switches, interval, update/learn now |
+| Headless | switch boot mode, show SSH and gateway access details |
+| Learn | the nightly digests, observation count and a small offline reference |
+
+**Autopilot** is `lumos-autopilot.timer`, nightly at 03:30 with a random delay
+and `Persistent=true` (a machine that was off runs the pass once at the next
+boot):
+
+- `apt update && apt upgrade`, then `hermes update` for every provisioned
+  profile. Time-boxed and logged to `/var/log/lumos/autopilot.log`; a network
+  failure is recorded, not retried in a loop.
+- A learning pass that reads only the last day of each profile's own Journal,
+  notes, voice notes and tasks, writes a deduplicated digest and a next-session
+  queue to `~/.lumos/learning/`, and records keyword observations. Hermes' own
+  learning loop consumes the queue; nothing is uploaded and no memory is
+  invented. State is in `/var/lib/lumos/autopilot.json`.
+
+Both jobs are on by default and can be switched off in the Control Center or with
+`lumos-autopilot set update off` / `set learn off`.
+
+**Headless** is for a general-purpose low-power box that lives without a screen:
+
+```bash
+sudo lumos-mode headless      # multi-user.target, sshd, gateway; next boot
+sudo lumos-mode status        # mode, target, sshd, address, gateway
+sudo lumos-mode desktop       # back to Xfce; nothing was uninstalled
+```
+
+At boot, `lumos-headless.service` prints the address, SSH hint and gateway state
+on the console, saves them to `/var/lib/lumos/headless.state`, and starts the
+Hermes gateway for each profile. `--now` applies the switch immediately (it
+closes the current desktop session). SSH is never enabled on a desktop install.
+
+A small offline data pack ships in `/usr/share/lumos/data/`: keyboard and repair
+reference tips for the Control Center's Learn tab, and a starter station list for
+Radio. Both are JSON and cost a few kilobytes.
+
 ## Screenshots
 
 Every build runs the Setup Wizard for real in QEMU, drives all ten screens,
@@ -132,8 +185,11 @@ artifact of every [Actions run](../../actions/workflows/build-lumos.yml).
 | --- | --- |
 | `lumos/wizard/` | the ten-screen GTK 3 Setup Wizard and its first-boot helpers |
 | `lumos/installer/` | `lumos-install-hermes`: first-run install of Hermes, Ollama and the model |
+| `lumos/system/` | `lumos-mode` (desktop/headless), the headless session helper and `lumos-autopilot` |
+| `lumos/control-center/` | the GTK 3 Control Center |
+| `lumos/data/` | small offline data packs (reference tips, radio stations) |
 | `lumos/skills/lumos/` | 35 Hermes skills, one per Section 8 module |
-| `lumos/configs/` | glass stylesheet, systemd units, polkit action, plank dock, xfconf |
+| `lumos/configs/` | glass stylesheet, systemd units and timer, polkit action, plank dock, xfconf |
 | `lumos/wallpapers/` | six glassy wallpapers, three dark and three light |
 | `lumos/test/` | CI-only wizard selftest harness and its installer fixture |
 | `scripts/build-lumos.sh` | remasters the pinned Xubuntu ISO into `LumOS-v1-FULL.iso` |

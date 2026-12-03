@@ -10,6 +10,10 @@ metadata:
 
 # Radio
 
+The starter station list ships in `/usr/share/lumos/data/radio-stations.json`
+(local files and public streams, with genre and URL). Read it instead of
+inventing stations, and report a stream that fails rather than hanging.
+
 Local and internet radio with VLC, a small station list, a sleep timer and one favourite per Learner.
 
 ## How to use it

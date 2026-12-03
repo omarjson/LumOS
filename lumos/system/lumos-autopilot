@@ -1,0 +1,636 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""LumOS autopilot: keep the machine current and let it learn while it sleeps.
+
+Two jobs, both local, both off by a switch in the Control Center:
+
+  update  apt update + upgrade, then `hermes update` for every provisioned
+          profile. Time-boxed; a network failure is recorded, not retried in a
+          loop. The pinned first-run installer is untouched: this is the same
+          `hermes update` the user would run later.
+  learn   reads the last day of each profile's Journal, notes, voice notes and
+          tasks, writes a deduplicated digest and a next-session queue into
+          ~/.lumos/learning/, and records keyword observations. It never sends
+          anything off the device and never invents memory: the agent's own
+          learning loop consumes the queue on its next session.
+
+Commands:
+  lumos-autopilot status [--json]
+  lumos-autopilot run                 # what the timer runs
+  lumos-autopilot update [--force]
+  lumos-autopilot learn
+  lumos-autopilot set update|learn on|off
+  lumos-autopilot set interval HOURS
+
+State: /var/lib/lumos/autopilot.json (read by the Control Center)
+Config: /etc/lumos/autopilot.conf
+Log: /var/log/lumos/autopilot.log
+"""
+
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+CONF = os.environ.get("LUMOS_AUTOPILOT_CONF", "/etc/lumos/autopilot.conf")
+STATE_DIR = os.environ.get("LUMOS_STATE", "/var/lib/lumos")
+STATE = os.path.join(STATE_DIR, "autopilot.json")
+LOG_DIR = os.environ.get("LUMOS_LOG_DIR", "/var/log/lumos")
+LOG = os.path.join(LOG_DIR, "autopilot.log")
+LOCK = os.path.join(STATE_DIR, "autopilot.lock")
+HOME_ROOT = os.environ.get("LUMOS_HOME_ROOT", "/home")
+PENDING = os.path.join(STATE_DIR, "pending")
+INSTALL_RECORD = os.path.join(STATE_DIR, "install.json")
+MODE_MARKER = os.environ.get("LUMOS_HEADLESS_MARKER", "/etc/lumos/headless")
+
+DEFAULTS = {
+    "LUMOS_AUTOUPDATE": "on",
+    "LUMOS_AUTOLEARN": "on",
+    "LUMOS_UPDATE_INTERVAL_HOURS": "24",
+}
+
+# Files that make up a profile's day. Everything here is already on disk and
+# already the user's; nothing else is read.
+LEARN_SOURCES = (
+    (".lumos/journal", (".md", ".txt")),
+    (".lumos/notes", (".md", ".txt")),
+    (".lumos/voice-notes", (".md", ".txt")),
+    (".lumos/tasks", (".md", ".txt", ".json")),
+)
+MAX_FILE_BYTES = 96 * 1024
+MAX_DIGEST_BYTES = 160 * 1024
+LOOKBACK_SECONDS = 36 * 3600
+STOP_WORDS = {
+    "about", "after", "again", "also", "because", "been", "before", "being",
+    "between", "could", "does", "doing", "from", "have", "here", "into",
+    "just", "like", "more", "most", "much", "only", "other", "over", "should",
+    "some", "such", "than", "that", "their", "them", "then", "there", "these",
+    "they", "this", "those", "through", "today", "very", "want", "were",
+    "what", "when", "where", "which", "while", "will", "with", "would",
+    "your", "yours", "task", "note", "notes", "journal", "lumos",
+}
+
+
+def log(message):
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(LOG, "a", encoding="utf-8") as handle:
+            handle.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), message))
+    except OSError:
+        pass
+
+
+def iso(epoch=None):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch or time.time()))
+
+
+def read_config():
+    values = dict(DEFAULTS)
+    try:
+        with open(CONF, encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                if key in values:
+                    values[key] = value.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return values
+
+
+def load_state():
+    try:
+        with open(STATE, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    state["last_run"] = iso()
+    state["pending_components"] = read_pending()
+    state["mode"] = "headless" if os.path.exists(MODE_MARKER) else "desktop"
+    tmp = STATE + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(state, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, STATE)
+
+
+def read_pending():
+    try:
+        with open(PENDING, encoding="utf-8") as handle:
+            return [line.strip() for line in handle if line.strip()]
+    except OSError:
+        return []
+
+
+def run(cmd, timeout, user=None, env=None):
+    """Run a command with a hard timeout. Returns (rc, output tail)."""
+    argv = list(cmd)
+    if user:
+        argv = ["runuser", "-u", user, "--"] + argv
+    child_env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8")
+    if env:
+        child_env.update(env)
+    log("$ " + " ".join(argv))
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True,
+                              timeout=timeout, env=child_env)
+    except FileNotFoundError:
+        return 127, "%s is not installed" % argv[0]
+    except subprocess.TimeoutExpired:
+        return 124, "timed out after %ss" % timeout
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    log("  rc=%s %s" % (proc.returncode, output[-1200:].replace("\n", " | ")))
+    return proc.returncode, output
+
+
+def network_up():
+    """A cheap reachability probe; apt would fail anyway, this fails faster."""
+    for host in ("archive.ubuntu.com", "changelogs.ubuntu.com"):
+        try:
+            socket_result = subprocess.run(
+                ["getent", "hosts", host], capture_output=True, timeout=10)
+            if socket_result.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return False
+
+
+def profile_homes():
+    """Every real account with a LumOS or Hermes home, agent installed or not.
+
+    Learning does not need the binary: a digest written before Hermes is
+    installed is still waiting for the first session. Updating does (see
+    hermes_homes).
+    """
+    homes = []
+    try:
+        names = sorted(os.listdir(HOME_ROOT))
+    except OSError:
+        return homes
+    for name in names:
+        home = os.path.join(HOME_ROOT, name)
+        if not os.path.isdir(home):
+            continue
+        if not (os.path.isdir(os.path.join(home, ".hermes"))
+                or os.path.isdir(os.path.join(home, ".lumos"))):
+            continue
+        try:
+            pwd.getpwnam(name)
+        except KeyError:
+            continue
+        hermes = None
+        for candidate in (os.path.join(home, ".local/bin/hermes"),
+                          os.path.join(home, ".hermes/bin/hermes"),
+                          "/usr/local/bin/hermes"):
+            if os.access(candidate, os.X_OK):
+                hermes = candidate
+                break
+        homes.append((name, home, hermes))
+    return homes
+
+
+def hermes_homes():
+    return [entry for entry in profile_homes() if entry[2]]
+
+
+def update(force=False):
+    config = read_config()
+    state = load_state()
+    now = time.time()
+    interval = max(1, int(config.get("LUMOS_UPDATE_INTERVAL_HOURS", "24") or 24))
+    try:
+        last = float(state.get("last_update_epoch") or 0)
+    except (TypeError, ValueError):
+        last = 0
+    if not force and last and now - last < interval * 3600:
+        log("update skipped: last ran %.1f h ago (interval %sh)" % ((now - last) / 3600, interval))
+        return True, "not due yet (every %sh)" % interval
+
+    # A persistent timer fires a missed 03:30 immediately on the first boot,
+    # which can land in the middle of the Setup Wizard. Do not compete with
+    # setup: skip the OS upgrade until the first-run record exists or the image
+    # is a day old (a user who installs nothing still gets updates later).
+    if not os.path.exists(INSTALL_RECORD):
+        try:
+            first_boot = os.path.getmtime(os.path.join(STATE_DIR, "first-boot.log"))
+        except OSError:
+            first_boot = 0
+        if first_boot and now - first_boot < 86400:
+            log("update skipped: setup is still in progress")
+            return True, "setup in progress; the next pass will update"
+
+    result = {"ok": False, "apt": "not run", "hermes": []}
+    if not network_up():
+        result["apt"] = "no network"
+        log("update skipped: no network")
+        state.update(last_update=iso(), last_update_ok=False,
+                     last_update_detail="no network", last_update_epoch=now)
+        save_state(state)
+        return False, "no network"
+
+    rc, out = run(["apt-get", "-q", "update"], timeout=900)
+    if rc != 0:
+        state.update(last_update=iso(), last_update_ok=False,
+                     last_update_detail="apt update failed", last_update_epoch=now)
+        save_state(state)
+        return False, "apt update failed: %s" % tail(out)
+
+    env = {"DEBIAN_FRONTEND": "noninteractive"}
+    rc, out = run([
+        "apt-get", "-y", "-q",
+        "-o", "Dpkg::Options::=--force-confdef",
+        "-o", "Dpkg::Options::=--force-confold",
+        "upgrade",
+    ], timeout=5400, env=env)
+    result["apt"] = "ok" if rc == 0 else "failed"
+    if rc != 0:
+        log("apt upgrade failed; continuing to the agent update")
+
+    for user, home, hermes in hermes_homes():
+        rc, out = run(["env", "HOME=%s" % home,
+                       "HERMES_HOME=%s" % os.path.join(home, ".hermes"),
+                       hermes, "update"], timeout=1200, user=user)
+        result["hermes"].append({"user": user, "ok": rc == 0, "detail": tail(out)})
+
+    result["ok"] = result["apt"] == "ok" and all(item["ok"] for item in result["hermes"])
+    state.update(
+        last_update=iso(), last_update_epoch=now, last_update_ok=result["ok"],
+        last_update_detail="apt %s, %d profile(s)" % (
+            result["apt"], len(result["hermes"])),
+        hermes_profiles=result["hermes"],
+    )
+    save_state(state)
+    log("update done ok=%s apt=%s profiles=%d" % (result["ok"], result["apt"], len(result["hermes"])))
+    return result["ok"], "apt %s, %d profile(s)" % (result["apt"], len(result["hermes"]))
+
+
+def tail(text, limit=600):
+    text = (text or "").strip()
+    return text[-limit:]
+
+
+def keywords(text):
+    words = re.findall(r"[A-Za-z][A-Za-z'-]{3,}", text.lower())
+    counts = {}
+    for word in words:
+        word = word.strip("'-")
+        if len(word) < 5 or word in STOP_WORDS:
+            continue
+        counts[word] = counts.get(word, 0) + 1
+    return [word for word, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            if count >= 2][:6]
+
+
+def recent_sources(home):
+    cutoff = time.time() - LOOKBACK_SECONDS
+    found = []
+    for relative, suffixes in LEARN_SOURCES:
+        root = os.path.join(home, relative)
+        if not os.path.isdir(root):
+            continue
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                if not name.lower().endswith(suffixes):
+                    continue
+                path = os.path.join(dirpath, name)
+                try:
+                    stat = os.stat(path)
+                except OSError:
+                    continue
+                if stat.st_mtime < cutoff or stat.st_size == 0:
+                    continue
+                found.append((stat.st_mtime, path))
+    found.sort(reverse=True)
+    return found
+
+
+def machine_facts():
+    facts = []
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            mem = {}
+            for line in handle:
+                key, _, value = line.partition(":")
+                mem[key] = int(value.strip().split()[0])
+        facts.append("RAM %.1f GB total, %.0f MB available" % (
+            mem.get("MemTotal", 0) / 1024 / 1024, mem.get("MemAvailable", 0) / 1024))
+    except (OSError, ValueError):
+        pass
+    try:
+        usage = shutil.disk_usage("/")
+        facts.append("disk %.1f GB free of %.1f GB" % (
+            usage.free / 1024 ** 3, usage.total / 1024 ** 3))
+    except OSError:
+        pass
+    try:
+        with open(INSTALL_RECORD, encoding="utf-8") as handle:
+            record = json.load(handle)
+        if record.get("version"):
+            facts.append("Hermes %s" % record["version"])
+    except (OSError, ValueError):
+        facts.append("Hermes not installed yet")
+    pending = read_pending()
+    facts.append("pending first-run components: %s" % (", ".join(pending) or "none"))
+    facts.append("mode: %s" % ("headless" if os.path.exists(MODE_MARKER) else "desktop"))
+    return facts
+
+
+def learn():
+    state = load_state()
+    notes = 0
+    digests = []
+    for user, home, _hermes in profile_homes():
+        notes_user, digest = learn_one(user, home)
+        notes += notes_user
+        if digest:
+            digests.append({"user": user, "digest": digest, "notes": notes_user})
+    state = load_state()
+    state.update(last_learn=iso(), last_learn_epoch=time.time(),
+                 last_learn_notes=notes, last_learn_digests=digests,
+                 last_learn_ok=True)
+    save_state(state)
+    log("learn done notes=%d profiles=%d" % (notes, len(digests)))
+    return True, "%d new note(s) from %d profile(s)" % (notes, len(digests))
+
+
+def learn_one(user, home):
+    learning = os.path.join(home, ".lumos", "learning")
+    try:
+        os.makedirs(learning, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        log("learn: cannot create %s: %s" % (learning, exc))
+        return 0, ""
+    seen_path = os.path.join(learning, "seen.txt")
+    seen = set()
+    try:
+        with open(seen_path, encoding="utf-8") as handle:
+            seen = {line.strip() for line in handle if line.strip()}
+    except OSError:
+        pass
+
+    new_entries = []
+    seen_new = []
+    total = 0
+    for _mtime, path in recent_sources(home):
+        try:
+            with open(path, "rb") as handle:
+                raw = handle.read(MAX_FILE_BYTES)
+        except OSError:
+            continue
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        seen_new.append(digest)
+        text = raw.decode("utf-8", "replace")
+        entry = {
+            "source": os.path.relpath(path, home),
+            "chars": len(text),
+            "keywords": keywords(text),
+            "sha256": digest,
+        }
+        new_entries.append((entry, text))
+        total += len(text)
+        if total >= MAX_DIGEST_BYTES:
+            break
+
+    if not new_entries:
+        return 0, ""
+
+    day = time.strftime("%Y-%m-%d", time.localtime())
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+    digest_path = os.path.join(learning, "digest-%s.md" % day)
+
+    lines = [
+        "# Learning digest - %s" % day,
+        "",
+        "Written locally by lumos-autopilot. Nothing here left the device.",
+        "New material since the last pass: %d item(s)." % len(new_entries),
+        "",
+        "## Machine",
+        "",
+    ] + ["- %s" % fact for fact in machine_facts()] + ["", "## Material", ""]
+
+    for entry, text in new_entries:
+        lines.append("### %s" % entry["source"])
+        lines.append("")
+        if entry["keywords"]:
+            lines.append("_Themes: %s_" % ", ".join(entry["keywords"]))
+            lines.append("")
+        excerpt = text.strip()
+        if len(excerpt) > 6000:
+            excerpt = excerpt[:6000].rstrip() + "\n\n_(truncated for the digest)_"
+        lines.append(excerpt)
+        lines.append("")
+
+    payload = "\n".join(lines) + "\n"
+    try:
+        with open(digest_path, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        with open(os.path.join(learning, "observations.jsonl"), "a", encoding="utf-8") as handle:
+            for entry, _text in new_entries:
+                record = dict(entry, at=stamp, profile=user)
+                handle.write(json.dumps(record, sort_keys=True) + "\n")
+        with open(seen_path, "a", encoding="utf-8") as handle:
+            for digest in seen_new:
+                handle.write(digest + "\n")
+    except OSError as exc:
+        log("learn: could not write learning files for %s: %s" % (user, exc))
+        return 0, ""
+
+    queue = os.path.join(learning, "next-session.md")
+    try:
+        with open(queue, "w", encoding="utf-8") as handle:
+            handle.write(
+                "# Learning queue for the next Hermes session\n\n"
+                "lumos-autopilot prepared this locally. Read %s and, in the\n"
+                "normal Hermes learning loop, update this profile's memory and\n"
+                "skills from it. Keep what is useful, drop what is not, and do\n"
+                "not send any of it off the device.\n\n"
+                "Items: %d. Themes: %s.\n" % (
+                    os.path.basename(digest_path), len(new_entries),
+                    ", ".join(sorted({word for entry, _ in new_entries
+                                      for word in entry["keywords"]})) or "none"))
+    except OSError as exc:
+        log("learn: could not write the next-session queue for %s: %s" % (user, exc))
+
+    chown_tree(user, learning)
+    return len(new_entries), digest_path
+
+
+def chown_tree(user, root):
+    try:
+        account = pwd.getpwnam(user)
+    except KeyError:
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        try:
+            os.chown(dirpath, account.pw_uid, account.pw_gid)
+        except OSError:
+            pass
+        for name in dirnames + filenames:
+            try:
+                os.chown(os.path.join(dirpath, name), account.pw_uid, account.pw_gid)
+            except OSError:
+                pass
+
+
+def with_lock():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    handle = open(LOCK, "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("lumos-autopilot: another run is already in progress", file=sys.stderr)
+        handle.close()
+        return None
+    return handle
+
+
+def status(as_json=False):
+    config = read_config()
+    state = load_state()
+    install = {}
+    try:
+        with open(INSTALL_RECORD, encoding="utf-8") as handle:
+            install = json.load(handle)
+    except (OSError, ValueError):
+        pass
+    view = {
+        "update_enabled": config["LUMOS_AUTOUPDATE"] == "on",
+        "learn_enabled": config["LUMOS_AUTOLEARN"] == "on",
+        "interval_hours": int(config["LUMOS_UPDATE_INTERVAL_HOURS"] or 24),
+        "last_update": state.get("last_update", "never"),
+        "last_update_ok": state.get("last_update_ok"),
+        "last_update_detail": state.get("last_update_detail", ""),
+        "last_learn": state.get("last_learn", "never"),
+        "last_learn_notes": state.get("last_learn_notes", 0),
+        "mode": "headless" if os.path.exists(MODE_MARKER) else "desktop",
+        "pending": read_pending(),
+        "hermes_version": install.get("version", ""),
+        "profiles": [name for name, _home, _hermes in profile_homes()],
+    }
+    if as_json:
+        print(json.dumps(view, indent=2, sort_keys=True))
+        return 0
+    print("auto-update: %s (every %sh)" % ("on" if view["update_enabled"] else "off",
+                                          view["interval_hours"]))
+    print("last update: %s%s" % (view["last_update"],
+                                 "" if view["last_update_ok"] is None else
+                                 " (%s)" % ("ok" if view["last_update_ok"] else "failed")))
+    print("auto-learn: %s" % ("on" if view["learn_enabled"] else "off"))
+    print("last learn: %s (%s note(s))" % (view["last_learn"], view["last_learn_notes"]))
+    print("mode: %s" % view["mode"])
+    print("Hermes: %s" % (view["hermes_version"] or "not installed yet"))
+    print("profiles: %s" % (", ".join(view["profiles"]) or "none yet"))
+    print("pending: %s" % (", ".join(view["pending"]) or "none"))
+    return 0
+
+
+def set_option(key, value):
+    if os.geteuid() != 0:
+        print("lumos-autopilot: changing settings needs root", file=sys.stderr)
+        return 1
+    config = read_config()
+    key = key.upper()
+    if key in ("UPDATE", "AUTOUPDATE"):
+        config["LUMOS_AUTOUPDATE"] = value
+    elif key in ("LEARN", "AUTOLEARN"):
+        config["LUMOS_AUTOLEARN"] = value
+    elif key in ("INTERVAL", "LUMOS_UPDATE_INTERVAL_HOURS"):
+        if not value.isdigit() or not 1 <= int(value) <= 720:
+            print("lumos-autopilot: interval must be 1-720 hours", file=sys.stderr)
+            return 2
+        config["LUMOS_UPDATE_INTERVAL_HOURS"] = value
+    else:
+        print("lumos-autopilot: unknown setting %s" % key, file=sys.stderr)
+        return 2
+    if key in ("UPDATE", "AUTOUPDATE", "LEARN", "AUTOLEARN") and value not in ("on", "off"):
+        print("lumos-autopilot: %s takes on or off" % key.lower(), file=sys.stderr)
+        return 2
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write("# LumOS autopilot. Written by the Control Center / lumos-autopilot.\n")
+        for name in ("LUMOS_AUTOUPDATE", "LUMOS_AUTOLEARN", "LUMOS_UPDATE_INTERVAL_HOURS"):
+            handle.write("%s=%s\n" % (name, config[name]))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, CONF)
+    log("config %s=%s" % (key, value))
+    print("saved %s=%s" % (key.lower(), value))
+    return 0
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else "status"
+    if command in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if command == "status":
+        return status("--json" in argv[2:])
+    if command == "set":
+        if len(argv) < 4:
+            print("usage: lumos-autopilot set update|learn|interval VALUE", file=sys.stderr)
+            return 2
+        return set_option(argv[2], argv[3].lower())
+    if command not in ("run", "update", "learn"):
+        print("unknown command: %s" % command, file=sys.stderr)
+        return 2
+
+    config = read_config()
+    # LUMOS_ALLOW_UNPRIVILEGED is a test hook for the local harness and for a
+    # user learning pass over their own home; the timer and the Control Center
+    # always run this as root.
+    if os.geteuid() != 0 and os.environ.get("LUMOS_ALLOW_UNPRIVILEGED") != "1":
+        print("lumos-autopilot: %s needs root (the timer and pkexec run it as root)" % command,
+              file=sys.stderr)
+        return 1
+
+    lock = with_lock()
+    if lock is None:
+        return 75
+    try:
+        state = load_state()
+        messages = []
+        ok = True
+        if command in ("run", "update") and config["LUMOS_AUTOUPDATE"] == "on":
+            update_ok, message = update(force=command == "update")
+            ok = ok and update_ok
+            messages.append("update: " + message)
+        if command in ("run", "learn") and config["LUMOS_AUTOLEARN"] == "on":
+            learn_ok, message = learn()
+            ok = ok and learn_ok
+            messages.append("learn: " + message)
+        if not messages:
+            messages.append("both jobs are switched off in %s" % CONF)
+        state = load_state()
+        state["last_result"] = "; ".join(messages)
+        state["last_result_ok"] = ok
+        save_state(state)
+        print("; ".join(messages))
+        return 0 if ok else 1
+    finally:
+        lock.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except KeyboardInterrupt:
+        sys.exit(130)

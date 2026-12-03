@@ -1,0 +1,99 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Headless session: what a LumOS box does instead of a desktop.
+#
+# Runs once at boot from lumos-headless.service in multi-user.target. It is
+# inert unless /etc/lumos/headless exists, so the same image boots normally to
+# Xfce on a laptop. With it:
+#   * the access summary is printed to the console and saved to
+#     /var/lib/lumos/headless.state, so a monitor or serial cable shows how to
+#     reach the machine even before anyone logs in;
+#   * the Hermes gateway is started for each provisioned profile, because a
+#     headless box is usually driven from a phone or another machine;
+#   * nothing graphical is started. SSH is enabled by lumos-mode headless.
+set -eu
+
+MARKER="${LUMOS_HEADLESS_MARKER:-/etc/lumos/headless}"
+STATE_DIR="${LUMOS_STATE:-/var/lib/lumos}"
+STATE="$STATE_DIR/headless.state"
+LOG="$STATE_DIR/headless.log"
+HOME_ROOT="${LUMOS_HOME_ROOT:-/home}"
+
+[ -f "$MARKER" ] || exit 0
+
+log() {
+  printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+install -d -m 0755 "$STATE_DIR"
+
+addresses="$(hostname -I 2>/dev/null || true)"
+[ -n "$addresses" ] || addresses="$(ip -4 -o addr show scope global 2>/dev/null \
+  | awk '{ print $4 }' | cut -d/ -f1 | tr '\n' ' ' || true)"
+[ -n "$addresses" ] || addresses="no IPv4 address yet"
+
+gateway="not installed"
+gateway_note="the Setup Wizard installs Hermes; then this starts the gateway"
+started=0
+
+# Start the gateway per provisioned profile, never for a shared home. This is
+# the same `hermes gateway start` the user would run; LumOS only calls it.
+for home in "$HOME_ROOT"/*; do
+  [ -d "$home" ] || continue
+  [ -d "$home/.hermes" ] || continue
+  user="$(basename "$home")"
+  id "$user" >/dev/null 2>&1 || continue
+  hermes=""
+  for candidate in "$home/.local/bin/hermes" "$home/.hermes/bin/hermes" /usr/local/bin/hermes; do
+    if [ -x "$candidate" ]; then hermes="$candidate"; break; fi
+  done
+  [ -n "$hermes" ] || continue
+  log "starting the Hermes gateway for $user"
+  if timeout 60 runuser -u "$user" -- env HOME="$home" "$hermes" gateway start \
+       >>"$LOG" 2>&1; then
+    started=$((started + 1))
+  fi
+  # Report what Hermes itself says, not what we hoped it would say.
+  status="$(timeout 20 runuser -u "$user" -- env HOME="$home" \
+    "$hermes" gateway status 2>&1 | head -n 3 | tr '\n' ' ' || true)"
+  gateway="${status:-running for $user}"
+  gateway_note="profile $user"
+done
+
+if [ "$started" -gt 0 ]; then
+  gateway_note="$started profile(s) started at boot"
+fi
+
+umask 022
+{
+  printf 'TIME=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  printf 'MODE=headless\n'
+  printf 'ADDRESS=%s\n' "$addresses"
+  printf 'SSH=%s\n' "$(systemctl is-enabled ssh.service 2>/dev/null || echo unknown)"
+  printf 'GATEWAY=%s\n' "$gateway"
+  printf 'GATEWAY_NOTE=%s\n' "$gateway_note"
+} >"$STATE"
+
+log "headless ready addresses=$addresses ssh=$(systemctl is-enabled ssh.service 2>/dev/null || echo unknown)"
+
+# The console is the only screen a headless box has. Journal output would sit
+# behind `journalctl`; write the summary where a monitor shows it.
+if [ -w /dev/console ]; then
+  {
+    printf '\n'
+    printf '  LumOS headless\n'
+    printf '  ------------------------------------------------\n'
+    printf '  address : %s\n' "$addresses"
+    printf '  ssh     : ssh <user>@<address>   (sshd %s)\n' \
+      "$(systemctl is-enabled ssh.service 2>/dev/null || echo unknown)"
+    printf '  gateway : %s\n' "$gateway"
+    printf '  desktop : sudo lumos-mode desktop\n'
+    printf '  ------------------------------------------------\n'
+    printf '\n'
+  } >/dev/console 2>/dev/null || true
+fi
+
+# --help is not a thing for a unit, but a human running it gets the summary.
+if [ "${1:-}" = "--print" ]; then
+  cat "$STATE"
+fi

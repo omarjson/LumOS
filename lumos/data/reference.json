@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "name": "LumOS offline reference",
+  "note": "Small enough to ship in the image. Read by the Control Center's Learn tab and usable by Buddy without a network.",
+  "categories": [
+    {
+      "name": "Keyboard",
+      "tips": [
+        "Super opens the Whisker menu; Super+E opens the file manager; Super+T opens a terminal.",
+        "Ctrl+Alt+Delete opens the Xfce session dialog (lock, log out, restart).",
+        "Print Screen captures the whole screen; Shift+Print Screen selects an area for Capture.",
+        "Alt+F10 maximises, Alt+F11 fullscreens, and dragging to an edge tiles a window in Split Learn.",
+        "Ctrl+Shift+Esc starts Task Manager when a 3 GB machine feels stuck."
+      ]
+    },
+    {
+      "name": "First run",
+      "tips": [
+        "The Setup Wizard saves after every screen: close it and it resumes where you stopped.",
+        "Hermes, Ollama and the model are pinned downloads; a verification failure stops before anything runs as root.",
+        "An interrupted download resumes from /var/lib/lumos/downloads and is retried at the next boot.",
+        "Check /var/lib/lumos/install.json for the version and hash that were actually installed.",
+        "With no connection, use Install from file with the hermes-skel.tar.zst bundle from a USB stick."
+      ]
+    },
+    {
+      "name": "Updates",
+      "tips": [
+        "Auto-update runs apt update + upgrade and hermes update nightly at 03:30.",
+        "A missed night is not lost: the timer is persistent and runs once after the next boot.",
+        "hermes update is Hermes' own command; LumOS only calls it, never replaces it.",
+        "The Control Center's Update now button runs the same pass immediately.",
+        "A release ISO is only needed for a new base or a new LumOS layer - not for agent updates."
+      ]
+    },
+    {
+      "name": "Headless",
+      "tips": [
+        "lumos-mode headless switches to multi-user.target, enables sshd and starts the gateway.",
+        "The access summary is printed on the console at boot and saved to /var/lib/lumos/headless.state.",
+        "lumos-mode desktop brings the Xfce desktop back; nothing was uninstalled.",
+        "SSH is reachable by name only after Tailscale or a static lease; the console always shows the address.",
+        "For a box with no screen, plug in a serial cable: the console login works without X."
+      ]
+    },
+    {
+      "name": "Learning",
+      "tips": [
+        "Auto-learning reads only the last day of Journal, notes, voice notes and tasks, per profile.",
+        "Its digest lives in ~/.lumos/learning/digest-YYYY-MM-DD.md and stays on the device.",
+        "The next Hermes session picks up next-session.md, so the agent starts with the day's context.",
+        "Themes and observations are plain JSON Lines; delete them any time, nothing depends on them.",
+        "Hermes Doctor shows whether the agent and its skills are healthy."
+      ]
+    },
+    {
+      "name": "Storage",
+      "tips": [
+        "du -xh --max-depth=1 ~ | sort -h shows what is really using the 240 GB disk.",
+        "The local model is ~0.5 GB on disk; ollama list shows every model and its size.",
+        "File Tools finds duplicate files before the disk gets tight.",
+        "The ISO ships no model weights: the image stays ~4.2 GB and the weights are pulled once.",
+        "Backups to USB can use Ultra compression; daily ones are better on Fast."
+      ]
+    },
+    {
+      "name": "Privacy",
+      "tips": [
+        "Memory, Journal, skills and tasks stay in your home directory; only model calls can leave.",
+        "In Prefer Local mode the model runs on the CPU here, with no network at all.",
+        "Cloud is opt-in per profile and can be switched off for a Learner.",
+        "The autopilot learning pass never uploads: it writes local markdown and JSONL.",
+        "Guardian approves installs, sharing and cloud use; Learners never get sudo."
+      ]
+    },
+    {
+      "name": "Repair",
+      "tips": [
+        "hermes doctor is the first check for a broken agent; Repair Mode wraps it with fan and disk checks.",
+        "df -h and free -h answer most 'the machine is slow' questions on a 3 GB laptop.",
+        "journalctl -b -p err shows this boot's errors without digging through every log.",
+        "A full /var is often apt's cache: sudo apt clean frees it safely.",
+        "If the desktop will not start, log in on a console and read ~/.xsession-errors."
+      ]
+    }
+  ]
+}

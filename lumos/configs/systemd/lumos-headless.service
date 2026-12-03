@@ -1,0 +1,22 @@
+[Unit]
+Description=LumOS headless session (console, SSH and the Hermes gateway)
+Documentation=https://github.com/omarjson/LumOS
+# Inert on a normal desktop: lumos-mode headless creates this marker and
+# lumos-mode desktop removes it. Enabled in the image so switching modes is a
+# single command with no unit surgery.
+ConditionPathExists=/etc/lumos/headless
+# Never on the live medium: a headless session belongs to the installed system.
+ConditionPathExists=!/run/casper
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/lumos/lumos-headless
+StandardOutput=journal+console
+Nice=5
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

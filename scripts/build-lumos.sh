@@ -103,6 +103,9 @@ PACKAGES=(
   # lumos-install-hermes unpacks Ollama's pinned release tarball itself, which is
   # the only first-run download it can resume byte for byte.
   zstd
+  # Headless mode is not credible without a remote shell. sshd is installed but
+  # not enabled: lumos-mode headless enables it, a desktop never listens.
+  openssh-server
 )
 
 ISO_TREE=""
@@ -336,7 +339,16 @@ for required in \
   opt/lumos/configs/systemd/lumos-install-resume.service \
   opt/lumos/configs/xdg/autostart/lumos-setup-wizard.desktop \
   opt/lumos/configs/polkit/org.lumos.provision.policy \
-  opt/lumos/configs/skills.json ; do
+  opt/lumos/configs/skills.json \
+  opt/lumos/system/lumos-mode \
+  opt/lumos/system/lumos-headless \
+  opt/lumos/system/lumos-autopilot \
+  opt/lumos/configs/systemd/lumos-headless.service \
+  opt/lumos/configs/systemd/lumos-autopilot.service \
+  opt/lumos/configs/systemd/lumos-autopilot.timer \
+  opt/lumos/control-center/lumos-control-center.py \
+  opt/lumos/data/reference.json \
+  opt/lumos/data/radio-stations.json ; do
   [ -f "$ROOTFS/$required" ] || die "lumos/ layer is incomplete: $required is missing"
 done
 
@@ -360,7 +372,25 @@ install -m 0755 "$ROOTFS/opt/lumos/wizard/lumos-provision-user" \
   "$ROOTFS/usr/local/lib/lumos/lumos-provision-user"
 install -m 0755 "$ROOTFS/opt/lumos/installer/lumos-install-hermes" \
   "$ROOTFS/usr/local/lib/lumos/lumos-install-hermes"
-install -d -m 0755 "$ROOTFS/etc/lumos"
+install -m 0755 "$ROOTFS/opt/lumos/system/lumos-mode" \
+  "$ROOTFS/usr/local/bin/lumos-mode"
+install -m 0755 "$ROOTFS/opt/lumos/system/lumos-headless" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-headless"
+install -m 0755 "$ROOTFS/opt/lumos/system/lumos-autopilot" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-autopilot"
+install -m 0755 "$ROOTFS/opt/lumos/control-center/lumos-control-center.py" \
+  "$ROOTFS/usr/local/bin/lumos-control-center"
+install -d -m 0755 "$ROOTFS/etc/lumos" "$ROOTFS/usr/share/lumos/data" \
+  "$ROOTFS/usr/share/applications"
+install -m 0644 "$ROOTFS/opt/lumos/data/"*.json "$ROOTFS/usr/share/lumos/data/"
+install -m 0644 "$ROOTFS/opt/lumos/configs/xdg/applications/lumos-control-center.desktop" \
+  "$ROOTFS/usr/share/applications/lumos-control-center.desktop"
+# Defaults on disk, so the Control Center and the timer agree before the first
+# toggle and an admin can see the policy without reading the helper.
+printf 'LUMOS_AUTOUPDATE=on\nLUMOS_AUTOLEARN=on\nLUMOS_UPDATE_INTERVAL_HOURS=24\n' \
+  >"$ROOTFS/etc/lumos/autopilot.conf"
+printf 'desktop\n' >"$ROOTFS/etc/lumos/mode"
+chmod 0644 "$ROOTFS/etc/lumos/autopilot.conf" "$ROOTFS/etc/lumos/mode"
 log "LUMOS_INSTALLER=ok"
 install -m 0644 "$ROOTFS/opt/lumos/configs/gtk/lumos-glass.css" \
   "$ROOTFS/usr/share/lumos/gtk/lumos-glass.css"
@@ -403,6 +433,43 @@ chroot "$ROOTFS" systemctl --root=/ enable lumos-install-resume.service >>"$LOG_
 [ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-install-resume.service" ] \
   || die "lumos-install-resume.service is not linked into multi-user.target"
 log "INSTALL_RESUME=enabled"
+# Headless is enabled but inert until lumos-mode headless creates
+# /etc/lumos/headless. The autopilot timer is live: it is the update/learning
+# schedule the Control Center switches on or off.
+install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-headless.service" \
+  "$ROOTFS/etc/systemd/system/lumos-headless.service"
+chroot "$ROOTFS" systemctl --root=/ enable lumos-headless.service >>"$LOG_FILE" 2>&1 \
+  || die "could not enable lumos-headless.service"
+[ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-headless.service" ] \
+  || die "lumos-headless.service is not linked into multi-user.target"
+log "HEADLESS_MODE=enabled"
+install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-autopilot.service" \
+  "$ROOTFS/etc/systemd/system/lumos-autopilot.service"
+install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-autopilot.timer" \
+  "$ROOTFS/etc/systemd/system/lumos-autopilot.timer"
+chroot "$ROOTFS" systemctl --root=/ enable lumos-autopilot.timer >>"$LOG_FILE" 2>&1 \
+  || die "could not enable lumos-autopilot.timer"
+[ -L "$ROOTFS/etc/systemd/system/timers.target.wants/lumos-autopilot.timer" ] \
+  || die "lumos-autopilot.timer is not linked into timers.target"
+log "AUTOPILOT=enabled"
+log "CONTROL_CENTER=ok"
+log "LUMOS_DATA=$(find "$ROOTFS/usr/share/lumos/data" -name '*.json' | wc -l)"
+
+# The new helpers run inside the image before the ISO is packed, so a missing
+# interpreter, a bad path or invalid JSON fails here instead of on a user's
+# first boot. `lumos-mode status` tolerates a chroot with no running systemd.
+chroot "$ROOTFS" /usr/local/bin/lumos-mode status >>"$LOG_FILE" 2>&1 \
+  || die "lumos-mode status failed inside the image"
+log "MODE_STATUS=ok"
+chroot "$ROOTFS" /usr/local/lib/lumos/lumos-autopilot status >>"$LOG_FILE" 2>&1 \
+  || die "lumos-autopilot status failed inside the image"
+log "AUTOPILOT_STATUS=ok"
+chroot "$ROOTFS" python3 -m py_compile /usr/local/bin/lumos-control-center \
+  >>"$LOG_FILE" 2>&1 || die "the Control Center does not compile inside the image"
+rm -rf -- "$ROOTFS/usr/local/bin/__pycache__"
+chroot "$ROOTFS" python3 -c 'import json; [json.load(open(p)) for p in ("/usr/share/lumos/data/reference.json", "/usr/share/lumos/data/radio-stations.json")]' \
+  >>"$LOG_FILE" 2>&1 || die "the LumOS data packs are not valid JSON"
+log "LUMOS_DATA=ok"
 [ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-setup-wizard.service" ] \
   || die "lumos-setup-wizard.service is not linked into multi-user.target"
 log "WIZARD_AUTOSTART=enabled"
@@ -648,6 +715,12 @@ rm -rf -- "$ROOTFS/usr/share/info"/* "$ROOTFS/usr/share/gtk-doc" \
           "$ROOTFS/var/log"/*.log 2>/dev/null || true
 find "$ROOTFS/usr/share/doc" -mindepth 1 -type d -empty -delete 2>/dev/null || true
 chroot_run apt-get clean
+# Bytecode for system Python is regenerated on first import and is pure weight
+# in a read-only squashfs. Examples and doc-base metadata are documentation a
+# shipped feature never opens (their copyright files stay).
+find "$ROOTFS/usr/lib/python3"* -type d -name __pycache__ -prune \
+  -exec rm -rf -- {} + 2>/dev/null || true
+rm -rf -- "$ROOTFS/usr/share/examples" "$ROOTFS/usr/share/doc-base" 2>/dev/null || true
 slim_after="$(du -sx --block-size=1 "$ROOTFS" | cut -f1)"
 log "SLIM reclaimed $(( (slim_before - slim_after) / 1024 / 1024 )) MB before squashfs"
 log "cleaning apt caches, logs and installer leftovers"
@@ -709,9 +782,17 @@ fi
 # is most of the payload; a 1 MiB dictionary matches the 1 MiB block size so
 # every block compresses against its full window. -no-exports drops the NFS
 # export table nothing in the image uses.
-log "repacking squashfs with xz -Xbcj x86 -Xdict-size 100% (smallest, slowest)"
+# -no-duplicates stores an identical file once per squashfs instead of once per
+# inode. Toolchains and language runtimes ship the same headers, licences and
+# locale stubs many times; deduping them is a real win with no runtime cost.
+# Fragment blocks stay on: they pack the tails of small files together and
+# disabling them would make this filesystem larger, not smaller.
+log "repacking squashfs with xz -Xbcj x86 -Xdict-size 100%, deduped (smallest, slowest)"
 run mksquashfs "$ROOTFS" "$SQUASHFS" -noappend -comp xz -b 1M -Xbcj x86 \
-  -Xdict-size 100% -no-exports -processors "$(nproc)"
+  -Xdict-size 100% -no-exports -no-duplicates \
+  -processors "$(nproc)"
+log "COMPRESSION=xz-bcj-x86-dict100-dedupe"
+log "SQUASHFS_BYTES=$(stat -c %s -- "$SQUASHFS")"
 log "new squashfs layer $(basename -- "$SQUASHFS"): $(stat -c %s -- "$SQUASHFS") bytes (base was ${SQUASHFS_BASE_BYTES:-unknown} bytes)"
 
 log "regenerating md5sum.txt"

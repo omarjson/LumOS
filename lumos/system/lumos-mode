@@ -1,0 +1,153 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# LumOS machine mode: a desktop by default, headless for a mini PC or server.
+#
+#   lumos-mode status
+#   sudo lumos-mode headless [--now]
+#   sudo lumos-mode desktop  [--now]
+#
+# Headless switches the default systemd target to multi-user.target, enables
+# sshd and the lumos-headless unit (which starts the Hermes gateway and writes
+# the access summary). It takes effect at the next boot unless --now is given,
+# because isolating multi-user.target on a running desktop closes the session
+# the command was typed in. Nothing is uninstalled: the desktop is one command
+# away, and setup stays usable on the same machine.
+set -eu
+
+ETC_DIR="${LUMOS_ETC:-/etc/lumos}"
+STATE_DIR="${LUMOS_STATE:-/var/lib/lumos}"
+LOG="${LUMOS_MODE_LOG:-$STATE_DIR/mode.log}"
+MARKER="$ETC_DIR/headless"
+CONF="$ETC_DIR/mode"
+HEADLESS_STATE="$STATE_DIR/headless.state"
+SYSTEMCTL="${LUMOS_SYSTEMCTL:-systemctl}"
+
+log() {
+  install -d -m 0755 "$STATE_DIR" 2>/dev/null || true
+  printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+usage() {
+  cat <<'EOF'
+usage: lumos-mode [status | headless [--now] | desktop [--now]]
+
+  status      show the saved mode, default target, sshd and gateway state
+  headless    boot to a console: multi-user.target, sshd and the Hermes gateway
+  desktop     boot to the Xfce desktop again
+  --now       apply immediately instead of at the next boot
+
+Headless is for a general-purpose low-power box used over SSH or the gateway.
+The desktop, its apps and the Setup Wizard stay installed either way.
+EOF
+}
+
+need_root() {
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "lumos-mode: changing the mode needs root (try: sudo lumos-mode $*)" >&2
+    exit 1
+  fi
+}
+
+mode_now() {
+  if [ -f "$MARKER" ]; then echo headless; else echo desktop; fi
+}
+
+default_target() {
+  # Bounded: in a build chroot there is no running systemd to answer.
+  timeout 10 "$SYSTEMCTL" get-default 2>/dev/null || printf 'unknown\n'
+}
+
+unit_state() {
+  timeout 10 "$SYSTEMCTL" is-enabled "$1" 2>/dev/null || true
+}
+
+address_line() {
+  addresses="$(hostname -I 2>/dev/null || true)"
+  if [ -z "$addresses" ]; then
+    addresses="$(ip -4 -o addr show scope global 2>/dev/null \
+      | awk '{ print $4 }' | cut -d/ -f1 | tr '\n' ' ' || true)"
+  fi
+  printf '%s\n' "${addresses:-no IPv4 address yet}"
+}
+
+gateway_state() {
+  sed -n 's/^GATEWAY=//p' "$HEADLESS_STATE" 2>/dev/null | head -n 1
+}
+
+cmd_status() {
+  mode="$(mode_now)"
+  printf 'mode: %s\n' "$mode"
+  printf 'default target: %s\n' "$(default_target)"
+  printf 'ssh: %s\n' "$(unit_state ssh.service)"
+  printf 'headless unit: %s\n' "$(unit_state lumos-headless.service)"
+  printf 'autopilot timer: %s\n' "$(unit_state lumos-autopilot.timer)"
+  printf 'address: %s\n' "$(address_line)"
+  if [ -n "$(gateway_state || true)" ]; then
+    printf 'gateway: %s\n' "$(gateway_state)"
+  fi
+  if [ -f "$CONF" ]; then
+    printf 'saved: %s\n' "$(cat "$CONF" 2>/dev/null || true)"
+  fi
+}
+
+apply_now() {
+  target=$1
+  if [ "$target" = multi-user.target ]; then
+    echo "Switching to multi-user.target now; this desktop session will close."
+    "$SYSTEMCTL" isolate multi-user.target || return 1
+  else
+    echo "Switching to graphical.target now."
+    "$SYSTEMCTL" isolate graphical.target || return 1
+  fi
+}
+
+cmd_headless() {
+  need_root headless
+  install -d -m 0755 "$ETC_DIR" "$STATE_DIR"
+  printf 'headless\n' >"$CONF"
+  : >"$MARKER"
+  chmod 0644 "$CONF" "$MARKER"
+
+  "$SYSTEMCTL" set-default multi-user.target \
+    || { echo "lumos-mode: could not set multi-user.target as the default" >&2; exit 1; }
+  # Host keys must exist before the first SSH login on a machine that never
+  # booted a desktop.
+  ssh-keygen -A >/dev/null 2>&1 || true
+  "$SYSTEMCTL" enable ssh.service >/dev/null 2>&1 \
+    || echo "lumos-mode: warning: ssh.service could not be enabled" >&2
+  "$SYSTEMCTL" enable lumos-headless.service >/dev/null 2>&1 \
+    || echo "lumos-mode: warning: lumos-headless.service could not be enabled" >&2
+
+  log "mode=headless default=multi-user.target"
+  echo "Headless mode saved. It takes effect at the next boot."
+  echo "  ssh:     $(address_line)"
+  echo "  gateway: starts with the session (lumos-headless.service)"
+  echo "  back:    sudo lumos-mode desktop"
+  if [ "${1:-}" = "--now" ]; then apply_now multi-user.target; fi
+}
+
+cmd_desktop() {
+  need_root desktop
+  install -d -m 0755 "$ETC_DIR" "$STATE_DIR"
+  rm -f "$MARKER"
+  printf 'desktop\n' >"$CONF"
+  chmod 0644 "$CONF"
+
+  "$SYSTEMCTL" set-default graphical.target \
+    || { echo "lumos-mode: could not set graphical.target as the default" >&2; exit 1; }
+  "$SYSTEMCTL" disable lumos-headless.service >/dev/null 2>&1 || true
+  # sshd stays as the user left it: a desktop that was reached over SSH should
+  # not lose the connection that is being used to switch back.
+
+  log "mode=desktop default=graphical.target"
+  echo "Desktop mode saved. It takes effect at the next boot."
+  if [ "${1:-}" = "--now" ]; then apply_now graphical.target; fi
+}
+
+case "${1:-status}" in
+  status) cmd_status ;;
+  headless) shift; cmd_headless "${1:-}" ;;
+  desktop) shift; cmd_desktop "${1:-}" ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

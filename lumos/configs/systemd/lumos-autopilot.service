@@ -1,0 +1,18 @@
+[Unit]
+Description=LumOS autopilot: OS and Hermes updates plus the nightly learning pass
+Documentation=https://github.com/omarjson/LumOS
+After=network-online.target
+Wants=network-online.target
+# Never on the live medium: the installed system owns its updates.
+ConditionPathExists=!/run/casper
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/lumos/lumos-autopilot run
+# apt and `hermes update` can both be slow on a 2009 laptop with a slow link.
+TimeoutStartSec=7200
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

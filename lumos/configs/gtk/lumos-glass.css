@@ -389,3 +389,85 @@ scrolledwindow overshoot {
 }
 
 scrolledwindow { border: none; }
+
+/* -------------------------------------------------- control center ---- */
+/* The always-available settings surface (lumos-control-center). It reuses the
+ * wizard's glass window, cards and wash; only the pieces unique to a notebook
+ * app are added here, so the two windows cannot drift apart. */
+
+.lumos-cc-tabs > header {
+  background-color: transparent;
+  border: none;
+  padding: 4px 14px 0 14px;
+}
+
+.lumos-cc-tabs tab {
+  padding: 7px 16px;
+  margin: 4px 3px 0 3px;
+  border-radius: 999px;
+  border: none;
+  color: rgba(22, 34, 52, 0.66);
+  font-size: 13px;
+}
+
+.lumos-cc-tabs tab:hover {
+  background-color: rgba(47, 111, 224, 0.08);
+  color: #1d4f9e;
+}
+
+.lumos-cc-tabs tab:checked {
+  background-color: rgba(47, 111, 224, 0.14);
+  color: #17427f;
+  font-weight: 600;
+}
+
+.lumos-dark .lumos-cc-tabs tab { color: rgba(226, 235, 248, 0.62); }
+
+.lumos-dark .lumos-cc-tabs tab:hover {
+  background-color: rgba(124, 170, 255, 0.10);
+  color: #cfe0ff;
+}
+
+.lumos-dark .lumos-cc-tabs tab:checked {
+  background-color: rgba(124, 170, 255, 0.16);
+  color: #eaf2ff;
+}
+
+.lumos-cc-big {
+  font-size: 20px;
+  font-weight: 600;
+  color: #14202f;
+}
+
+.lumos-dark .lumos-cc-big { color: #f2f7ff; }
+
+.lumos-cc-value {
+  font-size: 13px;
+  color: rgba(22, 34, 52, 0.86);
+}
+
+.lumos-dark .lumos-cc-value { color: rgba(230, 238, 250, 0.86); }
+
+.lumos-cc-footer {
+  background-color: rgba(255, 255, 255, 0.82);
+  border-top: 1px solid rgba(255, 255, 255, 0.9);
+  padding: 10px 18px;
+}
+
+.lumos-dark .lumos-cc-footer {
+  background-color: rgba(20, 28, 42, 0.82);
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+.lumos-cc-footer button {
+  border-radius: 10px;
+  padding: 5px 12px;
+}
+
+.lumos-mono {
+  font-family: monospace;
+  font-size: 11px;
+  color: rgba(22, 34, 52, 0.66);
+}
+
+.lumos-dark .lumos-mono { color: rgba(226, 235, 248, 0.62); }

@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "note": "Starter station list for the Radio skill. Public streams; a station can disappear, so the player reports a failure instead of hanging.",
+  "stations": [
+    {
+      "name": "SomaFM Groove Salad",
+      "genre": "ambient / downtempo",
+      "url": "https://ice1.somafm.com/groovesalad-128-mp3"
+    },
+    {
+      "name": "SomaFM Drone Zone",
+      "genre": "ambient",
+      "url": "https://ice1.somafm.com/dronezone-128-mp3"
+    },
+    {
+      "name": "SomaFM Deep Space One",
+      "genre": "space ambient",
+      "url": "https://ice1.somafm.com/deepspaceone-128-mp3"
+    },
+    {
+      "name": "SomaFM Indie Pop Rocks",
+      "genre": "indie pop",
+      "url": "https://ice1.somafm.com/indiepop-128-mp3"
+    },
+    {
+      "name": "SomaFM Secret Agent",
+      "genre": "lounge / spy jazz",
+      "url": "https://ice1.somafm.com/secretagent-128-mp3"
+    },
+    {
+      "name": "Radio Paradise Main Mix",
+      "genre": "eclectic rock",
+      "url": "https://stream.radioparadise.com/aac-128"
+    },
+    {
+      "name": "Radio Paradise Mellow Mix",
+      "genre": "mellow",
+      "url": "https://stream.radioparadise.com/mellow-128"
+    },
+    {
+      "name": "ABC Classic",
+      "genre": "classical",
+      "url": "https://live-radio01.mediahubaustralia.com/2FMW/mp3/"
+    },
+    {
+      "name": "WFMU",
+      "genre": "freeform",
+      "url": "https://stream0.wfmu.org/freeform-128k"
+    },
+    {
+      "name": "Local files",
+      "genre": "offline",
+      "url": "file:///home"
+    }
+  ]
+}

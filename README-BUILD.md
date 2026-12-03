@@ -25,6 +25,13 @@ shipping empty placeholders.
 | `lumos/wizard/lumos-first-boot` | one-shot root preparation for the wizard | `/usr/local/lib/lumos/lumos-first-boot` |
 | `lumos/wizard/lumos-provision-user` | creates a Guardian/Learner account and its own Hermes home | `/usr/local/lib/lumos/lumos-provision-user` |
 | `lumos/installer/lumos-install-hermes` | installs (and re-installs) Hermes, Ollama and the local model on first run; root, through pkexec | `/usr/local/lib/lumos/lumos-install-hermes` |
+| `lumos/system/lumos-mode` | switches between the desktop and a headless boot (multi-user.target, sshd, gateway) | `/usr/local/bin/lumos-mode` |
+| `lumos/system/lumos-headless` | headless session: access summary on the console, gateway per profile | `/usr/local/lib/lumos/lumos-headless` |
+| `lumos/system/lumos-autopilot` | nightly apt/Hermes updates and the local learning pass | `/usr/local/lib/lumos/lumos-autopilot` |
+| `lumos/control-center/lumos-control-center.py` | the GTK 3 Control Center (status, autopilot, headless, learning) | `/usr/local/bin/lumos-control-center` |
+| `lumos/configs/systemd/lumos-headless.service` | headless session unit, enabled but inert until `lumos-mode headless` | `/etc/systemd/system/` |
+| `lumos/configs/systemd/lumos-autopilot.{service,timer}` | the nightly autopilot pass (03:30, persistent) | `/etc/systemd/system/` |
+| `lumos/data/*.json` | offline reference tips and the Radio starter station list | `/usr/share/lumos/data/` |
 | `lumos/configs/systemd/lumos-setup-wizard.service` | first-boot unit, enabled in `multi-user.target` | `/etc/systemd/system/` |
 | `lumos/configs/systemd/lumos-install-resume.service` | retries the installer's pending queue at boot | `/etc/systemd/system/` |
 | `lumos/configs/xdg/autostart/lumos-setup-wizard.desktop` | launches the wizard in the Xfce session | `/etc/xdg/autostart/` |
@@ -77,23 +84,28 @@ The nine steps below are Section 12, in order.
    LumOS-v1-FULL.iso --serial-console`.
 6. **Remaster** (inside the script) - unpack ISO, `unsquashfs`, mount
    `/proc /sys /dev /dev/pts`, `policy-rc.d` returning 101, install
-   `xfce4 xfce4-goodies plank vlc cheese python3-gi gir1.2-gtk-3.0 zstd` (plus
-   `ulauncher`, which left the archive, from its official 5.16.3 `.deb` with the
-   archive tried first; `zstd` is what lets the first-run installer unpack
-   Ollama's release tarball)
+   `xfce4 xfce4-goodies plank vlc cheese python3-gi gir1.2-gtk-3.0 zstd
+   openssh-server` (plus `ulauncher`, which left the archive, from its official
+   5.16.3 `.deb` with the archive tried first; `zstd` is what lets the first-run
+   installer unpack Ollama's release tarball, and `openssh-server` is installed
+   but never enabled on a desktop - only `lumos-mode headless` enables it)
    with `--no-install-recommends` (and refuse to continue if `ubuntu-desktop`
    or `gnome-shell` appears; `xfce4-polkit` is installed best-effort so the
    wizard can authenticate pkexec; with `--test-hooks`, `xvfb` joins the set),
    copy `lumos/` to `/opt/lumos/` and install
    the wizard, its unit, its autostart entry, the polkit action, the LAN
-   installer and the six wallpapers. Hermes and Ollama are **not** installed
+   installer, the six wallpapers, the mode/autopilot helpers, the Control Center
+   and the offline data packs; enables the autopilot timer and the (inert)
+   headless unit, then runs `lumos-mode status` and `lumos-autopilot status`
+   inside the chroot so a broken path fails the build instead of a first boot. Hermes and Ollama are **not** installed
    here by default: the Setup Wizard fetches them on first run, or the build is
    given `--with-hermes-bake` / `--with-ollama-bake` (+ `--with-model-cache` for
    the weights), which installs the skeleton, verifies `hermes --help` /
    `hermes doctor`, sets the 30 s Ollama keep-alive and deletes Ollama's
    CUDA/ROCm/oneAPI runners (Section 4 is CPU-only). Then slim (apt autoremove, docs sans copyright, man pages, snapd/fontconfig
-   caches), clean apt, repack
-   with `mksquashfs -comp xz -Xbcj x86 -Xdict-size 100% -no-exports`, rewrite
+   caches, system Python bytecode and examples), clean apt, repack
+   with `mksquashfs -comp xz -Xbcj x86 -Xdict-size 100% -no-exports
+   -no-duplicates`, rewrite
    `md5sum.txt`, and rebuild with a
    `-isohybrid` volume ID `LumOS-v1-FULL`. Older bases (isolinux or
    `boot/grub/efi.img` in the tree) are rebuilt with    `xorriso -as mkisofs`;
@@ -250,6 +262,34 @@ The download is never piped straight into a shell: the helper saves the file,
 records its byte size and SHA256 in `/var/lib/lumos/install.log`, and only then
 runs it. `install.json` keeps the resolved version and hash for later auditing.
 
+## Headless mode and the autopilot
+
+The image ships both, enabled safely:
+
+| Piece | Enabled at build | Inert until |
+| --- | --- | --- |
+| `lumos-headless.service` | yes (multi-user.target) | `/etc/lumos/headless` exists, which only `lumos-mode headless` creates |
+| `lumos-autopilot.timer` | yes (timers.target) | never - it is the update/learning schedule; switches live in `/etc/lumos/autopilot.conf` |
+| `sshd` | installed, **not** enabled | `lumos-mode headless` enables it |
+
+`lumos-mode, lumos-headless` and `lumos-autopilot` are installed into
+`/usr/local/{bin,lib/lumos}`. The build runs `lumos-mode status`,
+`lumos-autopilot status`, `py_compile` on the Control Center and a JSON parse of
+the data packs inside the chroot, and the workflow asserts `MODE_STATUS=ok`,
+`AUTOPILOT_STATUS=ok`, `HEADLESS_MODE=enabled`, `AUTOPILOT=enabled`,
+`CONTROL_CENTER=ok` and `LUMOS_DATA=ok`. That proves the files are present and
+executable in the image; it does not boot the autopilot or switch a real machine
+headless, which needs a second boot and is out of CI's reach.
+
+The helpers are testable without systemd by overriding their paths, which is how
+the local harness exercises the digest and the dedupe pass:
+
+```bash
+LUMOS_STATE=$(mktemp -d) LUMOS_LOG_DIR=/tmp/lumos-log \
+LUMOS_HOME_ROOT=/tmp/homes LUMOS_ALLOW_UNPRIVILEGED=1 \
+  python3 lumos/system/lumos-autopilot learn
+```
+
 ## Size
 
 This image is as small as the pinned base and the mandatory payload allow:
@@ -306,10 +346,14 @@ Size levers that are on by default:
   incompressible data - the single largest accessible cut - so the wizard's
   Models screen pulls it on first run (skippable, retried from Settings >
   Models). `--with-model-cache` restores the baked file for offline images.
-* apt autoremove, docs (copyright kept), man pages and caches are stripped
-  before the squashfs is written.
-* `mksquashfs -comp xz -Xbcj x86 -Xdict-size 100% -no-exports`: x86 branch
-  filtering plus a full 1 MiB dictionary on top of the 1 MiB block size.
+* apt autoremove, docs (copyright kept), man pages, caches, system Python
+  `__pycache__` and examples are stripped before the squashfs is written.
+* `mksquashfs -comp xz -Xbcj x86 -Xdict-size 100% -no-exports -no-duplicates`:
+  x86 branch filtering plus a full 1 MiB dictionary on top of the 1 MiB block
+  size; identical files are stored once instead of once per inode. Dedupe was
+  added after the measured run below, so that number is a conservative
+  baseline; `BUILD-LOG.txt` now prints `COMPRESSION=` and `SQUASHFS_BYTES=` on
+  every build.
 
 The absolute floor is not ~2 GB: the base ISO itself is 4.0 GiB of Xubuntu, and
 Section 2 pins it; that payload is Xubuntu's own, and Section 13 requires the

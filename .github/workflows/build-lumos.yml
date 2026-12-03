@@ -157,9 +157,12 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          grep -E '^(WIZARD_AUTOSTART|INSTALL_RESUME|LUMOS_INSTALL_PINS|WIZARD_SELFTEST_UNIT|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|HERMES_BROWSER|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SLIM|SIZE|MEASURED_ISO_BYTES|new squashfs layer)' \
+          grep -E '^(WIZARD_AUTOSTART|INSTALL_RESUME|HEADLESS_MODE|AUTOPILOT|CONTROL_CENTER|LUMOS_DATA|MODE_STATUS|AUTOPILOT_STATUS|COMPRESSION|SQUASHFS_BYTES|LUMOS_INSTALL_PINS|WIZARD_SELFTEST_UNIT|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|HERMES_BROWSER|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SLIM|SIZE|MEASURED_ISO_BYTES|new squashfs layer)' \
             BUILD-LOG.txt || true
           for marker in WIZARD_AUTOSTART=enabled INSTALL_RESUME=enabled \
+                        HEADLESS_MODE=enabled AUTOPILOT=enabled \
+                        CONTROL_CENTER=ok LUMOS_DATA=ok \
+                        MODE_STATUS=ok AUTOPILOT_STATUS=ok \
                         LUMOS_WIZARD_SCRIPT=ok LUMOS_INSTALLER=ok \
                         LUMOS_SKILLS=35 LUMOS_WALLPAPERS=6 \
                         WIZARD_SELFTEST_UNIT=enabled; do
@@ -168,7 +171,9 @@ jobs:
               exit 1
             fi
           done
-          echo "LumOS layer present: wizard + network installer installed, 35 skills, 6 wallpapers."
+          echo "LumOS layer present: wizard, network installer, headless mode, autopilot, Control Center, 35 skills, 6 wallpapers."
+          grep '^COMPRESSION=' BUILD-LOG.txt || true
+          grep '^SQUASHFS_BYTES=' BUILD-LOG.txt || true
 
       # --- Section 12, step 7 ------------------------------------------------
       - name: QEMU smoke test (3 GB RAM, KVM where available)
