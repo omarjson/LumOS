@@ -166,17 +166,21 @@ bin="$STAGE/$NAME/bin/hermes"
 version="$(env HOME="$BUNDLE_HOME" HERMES_HOME="$STAGE/$NAME" timeout 120 "$bin" --version 2>&1 | tail -1 || true)"
 log "bundle hermes version: ${version:-unknown}"
 
-# Prove the launcher survives being moved: the archive is extracted somewhere
-# else on the target, so run the version check from a copy at another path.
-check="$(mktemp -d)"
-if timeout 180 cp -a "$STAGE/$NAME" "$check/moved" \
-   && env HOME="$BUNDLE_HOME" HERMES_HOME="$check/moved" timeout 120 \
-        "$check/moved/bin/hermes" --version >/dev/null 2>&1; then
-  log "relocated launcher check: ok"
-else
-  die "the skeleton launcher does not run after being moved to another path"
-fi
-rm -rf -- "$check"
+# The agent's own launchers exec the tree's interpreter, which the installer
+# writes as an absolute path. That is correct at the one place LumOS installs
+# the skeleton (lumos-install-hermes extracts it to $FINAL) and wrong anywhere
+# else, so rebase the staging path to the install path before packing. The
+# archive is then only valid at $FINAL, which is where it is unpacked.
+FINAL=/opt/lumos/hermes-skel
+log "rebasing $STAGE/$NAME to $FINAL"
+{ grep -rIl -F -- "$STAGE/$NAME" "$STAGE/$NAME" 2>/dev/null || true; } \
+  | while IFS= read -r file; do
+      sed -i "s|$STAGE/$NAME|$FINAL|g" "$file"
+    done
+left="$(grep -rIl -F -- "$STAGE" "$STAGE/$NAME" 2>/dev/null | head -5 || true)"
+[ -z "$left" ] \
+  || die "the bundle still references the build directory: $left"
+log "relocated launcher check: no build paths remain"
 
 ARCHIVE="$OUT_DIR/hermes-skel.tar.zst"
 log "writing $ARCHIVE (zstd -19)"
@@ -195,6 +199,8 @@ log "bundle size: $size bytes"
   echo "    --from-file /media/\$USER/USB/hermes-skel.tar.zst"
   echo
   echo "Or point the Setup Wizard's Hermes step at this file with 'Install from file...'."
+  echo "The archive's internal launchers are bound to /opt/lumos/hermes-skel,"
+  echo "which is where lumos-install-hermes extracts it. Do not unpack it elsewhere."
   echo
   echo "hermes version: ${version:-unknown}"
   echo "file:           $(basename -- "$ARCHIVE")"

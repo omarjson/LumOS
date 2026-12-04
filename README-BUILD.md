@@ -257,9 +257,11 @@ No connection at all? `scripts/build-hermes-bundle.sh` (run by the workflow as t
 installer at `HERMES_INSTALL_DIR=$STAGE/hermes-skel/hermes-agent` (the variable
 the installer actually reads; `INSTALL_DIR` is its own default and was silently
 ignored), then finds the executable wherever that version puts it and writes one
-relocatable `bin/hermes` launcher for the skeleton. Before packing it moves the
-skeleton to another path and runs `--version` there, so a launcher that only
-works in the staging directory can never reach a USB stick.
+`bin/hermes` launcher for the skeleton. The agent's own launchers exec the
+tree's interpreter by absolute path, which is only valid at the one place LumOS
+installs the skeleton, so before packing the script rebases the staging path to
+`/opt/lumos/hermes-skel` and fails if any file still mentions the build
+directory. `lumos-install-hermes` unpacks the archive at exactly that path.
 `scripts/test-hermes-bundle.sh` does the same thing locally with the CI fixture
 installer (seconds, no network): build, unpack, run, check the archive layout.
 

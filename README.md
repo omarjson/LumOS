@@ -91,12 +91,15 @@ First-run downloads are built for a laptop on a weak connection:
 
 Without a connection the path is a file: the build's `lumos-hermes-bundle`
 artifact carries `hermes-skel.tar.zst`, and the wizard's **Install from file...**
-button takes it from a USB stick. The bundle holds the agent tree plus one
-relocatable `bin/hermes` launcher, so it keeps working after it is extracted
-anywhere; `lumos-install-hermes` checks the `.sha256` beside it, strips the
-archive's top-level directory and refuses a copy that does not match.
-`bash scripts/test-hermes-bundle.sh` builds and runs one with the CI fixture
-installer, with no network and no 2 GB download.
+button takes it from a USB stick. The bundle holds the agent tree plus a
+`bin/hermes` launcher, with the installer's absolute paths rebased to
+`/opt/lumos/hermes-skel` (the fixed place the installer unpacks it); the build
+fails if anything in the tree still points at the directory it was built in.
+`lumos-install-hermes` checks the `.sha256` beside it, strips the archive's
+top-level directory and refuses a copy that does not match.
+`bash scripts/test-hermes-bundle.sh` builds one with the CI fixture installer,
+with no network and no 2 GB download, and runs it at `/opt/lumos/hermes-skel`
+when it has the rights to.
 
 ## Updating
 

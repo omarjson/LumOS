@@ -7,18 +7,28 @@
 #
 # It copies the layout the real installer leaves behind, not a convenient one:
 # the agent tree under HERMES_INSTALL_DIR ($HERMES_HOME/hermes-agent by
-# default) with its launchers in .hermes/bin, and a published command in
-# ~/.local/bin. Nothing is written to $HERMES_HOME/bin: the LumOS installer has
-# to create that relocatable entry point itself, and this fixture is what
-# catches it if it stops doing so.
+# default), its launchers in .hermes/bin with the tree's location baked in as
+# an absolute path, and a published command in ~/.local/bin. Nothing is written
+# to $HERMES_HOME/bin: the LumOS installer has to create that entry point
+# itself, and this fixture is what catches it if it stops doing so.
 set -eu
 
 : "${HERMES_HOME:?the caller must set HERMES_HOME}"
 INSTALL_DIR="${HERMES_INSTALL_DIR:-$HERMES_HOME/hermes-agent}"
 
-mkdir -p "$INSTALL_DIR/.hermes/bin"
+mkdir -p "$INSTALL_DIR/.hermes/bin" "$INSTALL_DIR/.hermes/libexec"
 
-cat >"$INSTALL_DIR/.hermes/bin/hermes" <<'INNER'
+# The tree launcher resolves the tree by the absolute path the installer was
+# given, exactly like the real one: that is why scripts/build-hermes-bundle.sh
+# has to rebase it before packing the skeleton.
+cat >"$INSTALL_DIR/.hermes/bin/hermes" <<INNER
+#!/bin/sh
+TREE="$INSTALL_DIR"
+exec "\$TREE/.hermes/libexec/hermes-real" "\$@"
+INNER
+chmod 0755 "$INSTALL_DIR/.hermes/bin/hermes"
+
+cat >"$INSTALL_DIR/.hermes/libexec/hermes-real" <<'REAL'
 #!/bin/sh
 # LumOS CI fixture, not Hermes.
 case "${1:-}" in
@@ -31,8 +41,8 @@ case "${1:-}" in
   "skills") echo "fixture skills ${2:-tap}: ok"; exit 0 ;;
   *) echo "fixture hermes: ${*:-no arguments}"; exit 0 ;;
 esac
-INNER
-chmod 0755 "$INSTALL_DIR/.hermes/bin/hermes"
+REAL
+chmod 0755 "$INSTALL_DIR/.hermes/libexec/hermes-real"
 
 # The real installer exposes the command on PATH; the skeleton must not need it.
 mkdir -p "$HOME/.local/bin"
