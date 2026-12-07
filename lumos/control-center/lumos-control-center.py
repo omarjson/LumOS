@@ -225,6 +225,9 @@ class ControlCenter(Gtk.Window):
         if loaded:
             Gtk.StyleContext.add_provider_for_screen(
                 screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        # The selftest reports this: without the stylesheet the window still
+        # builds, it just looks like an unstyled GTK demo.
+        self.css_loaded = loaded
 
     def _build_header(self):
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -786,7 +789,182 @@ class ControlCenter(Gtk.Window):
             self.set_status("Could not open %s" % path)
 
 
+# --------------------------------------------------------------- selftest ---
+# CI-only entry point, the Control Center's half of Section 12: open the real
+# window on the image's own GTK theme, walk the four tabs, capture each one at
+# 1024x600 and record the page title, the tab label and whether the page needed
+# to scroll. Driven inside the built image under Xvfb by
+# lumos/test/lumos-wizard-selftest.sh, whose screenshots the CI job uploads.
+
+CC_TABS = [
+    ("Status", "This machine"),
+    ("Autopilot", "Autopilot"),
+    ("Headless", "Headless"),
+    ("Learn", "Learn"),
+]
+
+# The Learn page is a long offline reference and scrolls on purpose. The other
+# three fit 1024x600, and a page that starts scrolling again means a card is
+# being sliced by the footer - the exact defect this check exists to catch.
+CC_SCROLLING_TABS = ("Learn",)
+MIN_SCREEN_COLOURS = 24
+
+
+def selftest_say(report, line):
+    print(line, flush=True)
+    try:
+        with open(report, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+    try:
+        with open("/dev/console", "w", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+
+
+def pump(seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.02)
+
+
+def first_label_text(widget):
+    if isinstance(widget, Gtk.Label):
+        text = widget.get_text()
+        if text:
+            return text
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            text = first_label_text(child)
+            if text:
+                return text
+    return ""
+
+
+def count_colours(pixbuf, samples=1400):
+    try:
+        pixels = pixbuf.get_pixels()
+        channels = pixbuf.get_n_channels()
+        width = pixbuf.get_width()
+        height = pixbuf.get_height()
+        rowstride = pixbuf.get_rowstride()
+    except Exception:
+        return 0
+    if not pixels or width <= 0 or height <= 0 or channels < 3:
+        return 0
+    step_x = max(1, width // 60)
+    step_y = max(1, height // 40)
+    seen = set()
+    for y in range(0, height, step_y):
+        row = y * rowstride
+        for x in range(0, width, step_x):
+            offset = row + x * channels
+            seen.add((pixels[offset], pixels[offset + 1], pixels[offset + 2]))
+            if len(seen) >= samples:
+                return len(seen)
+    return len(seen)
+
+
+def capture_window(window, path):
+    from gi.repository import Gdk
+
+    window.queue_draw()
+    pump(0.4)
+    gdk_window = window.get_window()
+    if gdk_window is None:
+        return 0, 0
+    width, height = gdk_window.get_width(), gdk_window.get_height()
+    if width <= 0 or height <= 0:
+        return 0, 0
+    pixbuf = Gdk.pixbuf_get_from_window(gdk_window, 0, 0, width, height)
+    if pixbuf is None:
+        return 0, 0
+    pixbuf.savev(path, "png", [], [])
+    return os.path.getsize(path), count_colours(pixbuf)
+
+
+def selftest(outdir):
+    os.makedirs(outdir, exist_ok=True)
+    report = os.path.join(outdir, "control-center-report.txt")
+    failures = 0
+
+    window = ControlCenter()
+    window.move(0, 0)
+    window.resize(1024, 600)
+    window.show_all()
+    pump(1.5)
+
+    try:
+        theme = Gtk.Settings.get_default().get_property("gtk-theme-name") or "?"
+    except Exception:
+        theme = "?"
+    selftest_say(report, "CC_SELFTEST_START=1")
+    selftest_say(report, "CC_SELFTEST_THEME=%s" % theme)
+    selftest_say(report, "CC_SELFTEST_CSS=%s" % ("ok" if getattr(window, "css_loaded", False) else "missing"))
+    if not getattr(window, "css_loaded", False):
+        failures += 1
+    if window.get_window() is None:
+        selftest_say(report, "CC_SELFTEST_WINDOW=missing")
+        return 1
+    width, height = window.get_window().get_width(), window.get_window().get_height()
+    selftest_say(report, "CC_SELFTEST_WINDOW=ok %dx%d" % (width, height))
+    if (width, height) != (1024, 600):
+        failures += 1
+
+    captured = []
+    for index, (tab, title) in enumerate(CC_TABS):
+        if index >= window.notebook.get_n_pages():
+            failures += 1
+            selftest_say(report, "CC_SELFTEST_TAB=%d name=%s ok=no missing-tab" % (index, tab))
+            continue
+        window.notebook.set_current_page(index)
+        pump(0.9)
+        page = window.notebook.get_nth_page(index)
+        slug = "".join(c if c.isalnum() else "-" for c in tab.lower())
+        path = os.path.join(outdir, "control-center-%d-%s.png" % (index, slug))
+        size, colours = capture_window(window, path)
+        tab_label = window.notebook.get_tab_label_text(page) or ""
+        page_title = first_label_text(page.get_child())
+        adjustment = page.get_vadjustment()
+        overflow = int(adjustment.get_upper() - adjustment.get_page_size()) if adjustment else 0
+        # The theme decides the real paddings, so allow it to add a little;
+        # the defect this catches was a card being cut by the footer, which is
+        # tens of pixels, not two.
+        scrolls_ok = overflow <= 40 or tab in CC_SCROLLING_TABS
+        ok = (size > 5000 and colours >= MIN_SCREEN_COLOURS
+              and tab_label == tab and page_title == title and scrolls_ok)
+        if not ok:
+            failures += 1
+        selftest_say(
+            report,
+            "CC_SELFTEST_TAB=%d name=%r title=%r png_bytes=%d colours=%d "
+            "overflow=%d ok=%s"
+            % (index, tab_label, page_title, size, colours, overflow,
+               "yes" if ok else "no"),
+        )
+        captured.append(tab)
+
+    selftest_say(report, "CC_SELFTEST_CAPTURED=%s" % ",".join(captured))
+    selftest_say(report, "CC_SELFTEST_COUNT=%d" % len(captured))
+    selftest_say(report, "CC_SELFTEST_RESULT=%s" % ("ok" if failures == 0 else "failed"))
+
+    window.hide()
+    pump(0.3)
+    return 0 if failures == 0 else 1
+
+
 def main():
+    args = sys.argv[1:]
+    if "--selftest" in args:
+        outdir = "/tmp/lumos-control-center-selftest"
+        if args.index("--selftest") + 1 < len(args):
+            outdir = args[args.index("--selftest") + 1]
+        return selftest(outdir)
+
     window = ControlCenter()
     window.connect("destroy", Gtk.main_quit)
     window.show_all()

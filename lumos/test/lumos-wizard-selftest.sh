@@ -90,6 +90,39 @@ say "WIZARD_SELFTEST_PHASE=2"
 python3 "$WIZARD" --selftest "$SHARE/screenshots" --selftest-until 9 --selftest-expect 5 \
   || say "WIZARD_SELFTEST_PHASE2_RC=failed"
 
+# The Control Center, on the same private display and the image's own GTK
+# theme. The wizard paints itself entirely from LumOS's stylesheet; the Control
+# Center's tabs, buttons and scrollbars come from the desktop theme, so this is
+# the pass that shows what the machine actually looks like.
+CC=/usr/local/bin/lumos-control-center
+if [ -x "$CC" ]; then
+  THEME=""
+  for name in Greybird Greybird-dark Adwaita; do
+    if [ -d "/usr/share/themes/$name" ]; then
+      THEME="$name"
+      break
+    fi
+  done
+  say "WIZARD_SELFTEST_CC_THEME=${THEME:-default}"
+  rm -f "$SHARE/screenshots/control-center-report.txt"
+  if [ -n "$THEME" ]; then
+    GTK_THEME="$THEME" python3 "$CC" --selftest "$SHARE/screenshots" \
+      >"$SHARE/control-center.out" 2>&1 || say "CONTROL_CENTER_SELFTEST=failed"
+  else
+    python3 "$CC" --selftest "$SHARE/screenshots" \
+      >"$SHARE/control-center.out" 2>&1 || say "CONTROL_CENTER_SELFTEST=failed"
+  fi
+  if grep -q '^CC_SELFTEST_RESULT=ok' "$SHARE/screenshots/control-center-report.txt" 2>/dev/null; then
+    say "CONTROL_CENTER_SELFTEST=ok"
+  else
+    say "CONTROL_CENTER_SELFTEST=failed"
+    tail -20 "$SHARE/control-center.out" 2>/dev/null || true
+  fi
+  cp -a "$SHARE/control-center.out" "$SHARE/screenshots/" 2>/dev/null || true
+else
+  say "CONTROL_CENTER_SELFTEST=missing $CC"
+fi
+
 # The finished image ships no Hermes: the agent is installed on first run by
 # lumos-install-hermes. The guest has no network, so the path is proven against
 # the local fixture the build installs with --test-hooks. That covers the pin

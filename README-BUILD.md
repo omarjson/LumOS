@@ -147,7 +147,7 @@ The nine steps below are Section 12, in order.
    parts plus `SHA256SUMS` and `JOIN.txt`. The whole ISO is never attached: it
    is over GitHub's 2 GiB per-file limit.
 
-## The Setup Wizard test
+## The Setup Wizard and Control Center test
 
 Section 11 is ten GTK screens, and until now CI could only assert that the
 autostart unit was enabled. The wizard test boots the built image a second time
@@ -175,6 +175,20 @@ panel) and is checked for a minimum number of distinct colours, so a stylesheet
 that silently fails to load fails the build instead of shipping an unstyled
 wizard. One extra dark-theme pass captures screens 0 and 5 as
 `wizard-dark-*.png`.
+
+On the same Xvfb display, phase 2 then runs
+`/usr/local/bin/lumos-control-center --selftest`. Unlike the wizard, which
+paints itself entirely from LumOS's stylesheet, the Control Center's notebook
+tabs, buttons and scrollbars come from the desktop theme, so the harness picks
+the image's own theme (`Greybird` if `/usr/share/themes/Greybird` exists, and
+reports the name as `WIZARD_SELFTEST_CC_THEME`). It opens the real window at
+1024x600, walks the four tabs and captures each as
+`control-center-<n>-<tab>.png`, checking the tab label, the page title, the
+PNG size and the number of distinct colours, and that Status, Autopilot and
+Headless do not need to scroll (Learn is a long offline reference and is
+allowed to). `control-center-report.txt` records the theme, whether the
+stylesheet loaded and one `CC_SELFTEST_TAB=` line per tab; the job fails on a
+theme-less or sliced layout and uploads the PNGs with the wizard screenshots.
 
 Phase 2 also runs the real `lumos-install-hermes` against the local fixture the
 build installs with `--test-hooks` (`/etc/lumos/install.conf` points it at
@@ -401,8 +415,8 @@ xz repack and the Qt/Ollama steps dominate. One build runs per ref at a time.
    and `BUILD-LOG.txt`.
 3. Download **qemu-test-log** if you want to see the serial console from the
    smoke test.
-4. Download **lumos-wizard-selftest** for the ten wizard screenshots and the
-   selftest report.
+4. Download **lumos-wizard-selftest** for the ten wizard screenshots, the four
+   Control Center tabs (on the image's own theme) and both selftest reports.
 
 Artifacts expire after 14 days. Release assets from a `v1.0` tag do not.
 

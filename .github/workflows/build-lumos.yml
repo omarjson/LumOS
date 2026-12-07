@@ -375,6 +375,30 @@ jobs:
           fi
           echo "PASS: 10 wizard screenshots captured from the running image"
 
+          # The Control Center's four tabs, rendered by the same guest on the
+          # image's own theme. Its report is captured too, so a space/theme
+          # regression on the real desktop is visible in the run's artifacts.
+          CC_REPORT=screenshots/control-center-report.txt
+          if [ ! -f "$CC_REPORT" ]; then
+            echo "::error::the guest wrote no Control Center report."
+            exit 1
+          fi
+          echo "--- control center selftest markers ---"
+          grep 'CC_SELFTEST_' "$CC_REPORT" || true
+          if grep -q '^CC_SELFTEST_RESULT=ok' "$CC_REPORT"; then
+            echo "PASS: Control Center tabs all rendered and fit 1024x600 on the image theme"
+          else
+            echo "::error::the Control Center did not render all four tabs cleanly."
+            exit 1
+          fi
+          cc_shots=$(find screenshots -maxdepth 1 -name 'control-center-*.png' | wc -l)
+          if [ "$cc_shots" -ne 4 ]; then
+            echo "::error::expected 4 Control Center screenshots, found $cc_shots."
+            exit 1
+          fi
+          echo "PASS: 4 Control Center screenshots captured from the running image"
+          grep 'WIZARD_SELFTEST_CC_THEME' qemu-wizard-serial.clean.log || true
+
           # The image does not ship Hermes: the guest runs the real installer
           # against a local fixture, so download -> hash -> run -> verify -> record
           # is proven on a machine with no network at all.
@@ -425,7 +449,7 @@ jobs:
             bundle/BUNDLE.txt
             BUNDLE-LOG.txt
 
-      - name: Upload Setup Wizard screenshots and report
+      - name: Upload Setup Wizard and Control Center screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -434,6 +458,7 @@ jobs:
           retention-days: 14
           path: |
             screenshots/*.png
+            screenshots/*.txt
             wizard-selftest-report.txt
             wizard-final-state.json
             wizard-setup.log

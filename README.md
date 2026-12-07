@@ -190,6 +190,11 @@ The rest, including the summary screen and the dark pass, are in
 [`docs/screenshots/`](docs/screenshots) and in the **lumos-wizard-selftest**
 artifact of every [Actions run](../../actions/workflows/build-lumos.yml).
 
+The same guest run opens the Control Center on the image's own GTK theme and
+captures its four tabs as `control-center-*.png`, so the layout is checked at
+1024x600 against the real Xubuntu theme and not only against a developer's
+scratch build.
+
 ## Hardware
 
 | | |
