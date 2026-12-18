@@ -52,8 +52,8 @@ CONF=/etc/lumos/install.conf
 HERMES_PIN_VERSION="v0.23.6"
 HERMES_PIN_COMMIT="a6d60eda2aa6d0bf59189a79647ca8e35600a141"
 HERMES_INSTALLER_URL="https://hermes-agent.nousresearch.com/install.sh"
-HERMES_INSTALLER_SHA256="8d965a522cc93defb2690c3928591fb0a2a8b85e8ed727efe385cf868a89068a"
-HERMES_INSTALLER_BYTES="69661"
+HERMES_INSTALLER_SHA256="4ce214a9ab9b862c1c950f2fa7fc5cb7d8da4e62fae82e3f775e82ce8ed0265c"
+HERMES_INSTALLER_BYTES="72258"
 
 OLLAMA_PIN_VERSION="0.40.19"
 OLLAMA_TARBALL_URL="https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-linux-amd64.tar.zst"
