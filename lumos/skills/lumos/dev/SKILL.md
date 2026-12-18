@@ -23,7 +23,7 @@ Dev Pack: VS Code, coding agents, OpenCode, Antigravity and other IDEs.
 
 ## Toggle behaviour
 
-Recommended on on a 3 GB laptop. Turning the skill off removes it from the prompt index and hides
+Recommended on for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
 its surface; it is never uninstalled. It owns no process, so turning it off frees no RAM.
 
 ## Guardian

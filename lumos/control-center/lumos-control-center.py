@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""LumOS Control Center - one small glass window for the machine itself.
+"""LumOS Control Center - one small window for the machine itself.
 
 The Setup Wizard runs once; this is the always-available surface for the things
 a LumOS box needs afterwards:
@@ -38,8 +38,8 @@ LUMOS_DIR = os.path.join(HOME, ".lumos")
 LEARNING_DIR = os.path.join(LUMOS_DIR, "learning")
 LAYER = "/opt/lumos"
 CSS_PATHS = (
-    "/usr/share/lumos/gtk/lumos-glass.css",
-    os.path.join(LAYER, "configs", "gtk", "lumos-glass.css"),
+    "/usr/share/lumos/gtk/lumos-ui.css",
+    os.path.join(LAYER, "configs", "gtk", "lumos-ui.css"),
 )
 DATA_DIRS = ("/usr/share/lumos/data", os.path.join(LAYER, "data"))
 MODE_FILE = "/etc/lumos/mode"
@@ -173,15 +173,8 @@ class ControlCenter(Gtk.Window):
         self._switches = {}
         self._load_css()
 
-        overlay = Gtk.Overlay()
-        self.add(overlay)
-        backdrop = Gtk.Box()
-        backdrop.get_style_context().add_class("lumos-backdrop")
-        overlay.add(backdrop)
-
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        outer.get_style_context().add_class("lumos-wash")
-        overlay.add_overlay(outer)
+        self.add(outer)
 
         outer.pack_start(self._build_header(), False, False, 0)
         self.notebook = Gtk.Notebook()
@@ -287,7 +280,7 @@ class ControlCenter(Gtk.Window):
     def _card(self, parent, title, expand=False):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         card.get_style_context().add_class("lumos-card")
-        card.pack_start(text_label(title.upper(), "lumos-eyebrow"), False, False, 0)
+        card.pack_start(text_label(title, "lumos-label"), False, False, 0)
         parent.pack_start(card, expand, expand, 0)
         return card
 
@@ -327,7 +320,7 @@ class ControlCenter(Gtk.Window):
 
         system = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         system.get_style_context().add_class("lumos-card")
-        system.pack_start(text_label("SYSTEM", "lumos-eyebrow"), False, False, 0)
+        system.pack_start(text_label("System", "lumos-label"), False, False, 0)
         self._values["host"] = text_label("...", "lumos-cc-big")
         system.pack_start(self._values["host"], False, False, 0)
         self._values["system_detail"] = text_label("...", "lumos-status")
@@ -336,7 +329,7 @@ class ControlCenter(Gtk.Window):
 
         first_run = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         first_run.get_style_context().add_class("lumos-card")
-        first_run.pack_start(text_label("FIRST RUN", "lumos-eyebrow"), False, False, 0)
+        first_run.pack_start(text_label("First run", "lumos-label"), False, False, 0)
         self._values["brain"] = text_label("...", "lumos-cc-big")
         first_run.pack_start(self._values["brain"], False, False, 0)
         self._values["brain_detail"] = text_label("...", "lumos-status")
@@ -345,7 +338,7 @@ class ControlCenter(Gtk.Window):
 
         autopilot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         autopilot.get_style_context().add_class("lumos-card")
-        autopilot.pack_start(text_label("AUTOPILOT", "lumos-eyebrow"), False, False, 0)
+        autopilot.pack_start(text_label("Autopilot", "lumos-label"), False, False, 0)
         self._values["autopilot"] = text_label("...", "lumos-cc-big")
         autopilot.pack_start(self._values["autopilot"], False, False, 0)
         self._values["autopilot_detail"] = text_label("...", "lumos-status")
@@ -354,7 +347,7 @@ class ControlCenter(Gtk.Window):
 
         mode = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         mode.get_style_context().add_class("lumos-card")
-        mode.pack_start(text_label("MODE", "lumos-eyebrow"), False, False, 0)
+        mode.pack_start(text_label("Mode", "lumos-label"), False, False, 0)
         self._values["mode"] = text_label("...", "lumos-cc-big")
         mode.pack_start(self._values["mode"], False, False, 0)
         self._values["mode_detail"] = text_label("...", "lumos-status")
@@ -374,7 +367,7 @@ class ControlCenter(Gtk.Window):
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         actions.get_style_context().add_class("lumos-card")
-        actions.pack_start(text_label("First-run downloads", "lumos-eyebrow"), False, False, 0)
+        actions.pack_start(text_label("First-run downloads", "lumos-label"), False, False, 0)
         resume = Gtk.Button(label="Retry pending downloads")
         resume.get_style_context().add_class("lumos-secondary")
         resume.set_tooltip_text("Runs the same resume path the wizard and boot unit use")
@@ -472,7 +465,7 @@ class ControlCenter(Gtk.Window):
     def _build_headless_page(self):
         page = self._page(
             "Headless",
-            "For a mini PC, a home server or a laptop with a broken screen. "
+            "For a mini PC, a home server or a computer with a broken screen. "
             "The desktop and every app stay installed; only what boots changes.")
         box = page.page_box
 

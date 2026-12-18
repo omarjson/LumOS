@@ -1,0 +1,526 @@
+/* LumOS Setup Wizard and Control Center - plain desktop theme.
+ *
+ * One flat surface, one accent colour, thin borders and small corners. No
+ * translucency, gradients, drop shadows or wallpaper backdrop: GTK 3 cannot
+ * blur behind a window anyway, and every extra layer costs paint work on a
+ * low-RAM machine. The windows inherit the system font, and the widgets keep
+ * the image's own GTK theme for everything this sheet does not touch, so the
+ * wizard sits next to Xfce's own settings dialogs instead of on top of them.
+ *
+ * Dark mode is the same sheet with .lumos-dark on the window.
+ */
+
+/* ------------------------------------------------------------- window ---- */
+
+.lumos-window {
+  background-color: #f4f3f0;
+  color: #202326;
+}
+
+.lumos-dark.lumos-window {
+  background-color: #1d1e20;
+  color: #e7e4de;
+}
+
+/* ------------------------------------------------------------- header ---- */
+
+.lumos-header {
+  background-color: #fbfaf8;
+  border-bottom: 1px solid #d8d5cf;
+  padding: 10px 20px 8px 20px;
+}
+
+.lumos-dark .lumos-header {
+  background-color: #232426;
+  border-bottom-color: #36383b;
+}
+
+.lumos-brand-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #202326;
+}
+
+.lumos-brand-sub {
+  font-size: 11px;
+  color: #6a6e74;
+}
+
+.lumos-dark .lumos-brand-title { color: #e7e4de; }
+.lumos-dark .lumos-brand-sub { color: #9fa2a8; }
+
+.lumos-step {
+  font-size: 11px;
+  color: #6a6e74;
+}
+
+.lumos-dark .lumos-step { color: #9fa2a8; }
+
+.lumos-dot {
+  border-radius: 999px;
+  background-color: #d1cec8;
+}
+
+.lumos-dark .lumos-dot { background-color: #45484c; }
+
+.lumos-dot.done { background-color: #9fb2bf; }
+
+.lumos-dot.active { background-color: #2f6690; }
+
+.lumos-dark .lumos-dot.active { background-color: #4d8db0; }
+
+/* ------------------------------------------------------------- content --- */
+
+.lumos-page {
+  padding: 18px 22px 22px 22px;
+}
+
+.lumos-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: #1c1f22;
+}
+
+.lumos-dark .lumos-title { color: #f0ede7; }
+
+.lumos-lede {
+  font-size: 12px;
+  color: #4c5157;
+}
+
+.lumos-dark .lumos-lede { color: #b5b8bd; }
+
+.lumos-card {
+  background-color: #ffffff;
+  border: 1px solid #dcd9d3;
+  border-radius: 6px;
+  padding: 12px 14px;
+  margin: 0 0 8px 0;
+}
+
+.lumos-dark .lumos-card {
+  background-color: #26282b;
+  border-color: #3a3d41;
+}
+
+.lumos-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #464b52;
+}
+
+.lumos-dark .lumos-label { color: #c2c5ca; }
+
+.lumos-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #202326;
+}
+
+.lumos-dark .lumos-card-title { color: #e7e4de; }
+
+.lumos-footnote {
+  font-size: 11px;
+  color: #6a6e74;
+}
+
+.lumos-dark .lumos-footnote { color: #9fa2a8; }
+
+.lumos-status {
+  font-size: 12px;
+  color: #3c4147;
+}
+
+.lumos-dark .lumos-status { color: #c2c5ca; }
+
+.lumos-ok { color: #2a6b3f; font-weight: 600; }
+.lumos-warn { color: #855600; font-weight: 600; }
+.lumos-bad { color: #9c2f2f; font-weight: 600; }
+
+.lumos-dark .lumos-ok { color: #7fbf92; }
+.lumos-dark .lumos-warn { color: #d9b062; }
+.lumos-dark .lumos-bad { color: #e39a9a; }
+
+/* ------------------------------------------------------------- controls -- */
+
+entry {
+  background-color: #ffffff;
+  color: #202326;
+  border: 1px solid #c6c3bc;
+  border-radius: 4px;
+  padding: 6px 8px;
+  box-shadow: none;
+}
+
+entry:focus {
+  border-color: #2f6690;
+  box-shadow: inset 0 0 0 1px #2f6690;
+}
+
+.lumos-dark entry {
+  background-color: #1b1c1e;
+  border-color: #484b50;
+  color: #e7e4de;
+}
+
+combobox button {
+  background-image: none;
+  background-color: #ffffff;
+  color: #202326;
+  border: 1px solid #c6c3bc;
+  border-radius: 4px;
+  padding: 5px 10px;
+  box-shadow: none;
+}
+
+combobox button:hover { border-color: #8b8e92; }
+
+.lumos-dark combobox button {
+  background-color: #1b1c1e;
+  border-color: #484b50;
+  color: #e7e4de;
+}
+
+switch {
+  background-color: #c8c5be;
+  background-image: none;
+  border: none;
+  border-radius: 999px;
+  box-shadow: none;
+}
+
+switch:checked {
+  background-color: #2f6690;
+  background-image: none;
+}
+
+switch slider {
+  background-color: #ffffff;
+  border: 1px solid #b3b0a9;
+  border-radius: 999px;
+  box-shadow: none;
+}
+
+.lumos-dark switch { background-color: #484b50; }
+.lumos-dark switch:checked { background-color: #4d8db0; }
+.lumos-dark switch slider { background-color: #f0ede7; border-color: #565a5f; }
+
+progressbar trough {
+  background-color: #e0ddd7;
+  border-radius: 3px;
+  border: none;
+  min-height: 6px;
+}
+
+progressbar progress {
+  background-image: none;
+  background-color: #2f6690;
+  border-radius: 3px;
+  border: none;
+  min-height: 6px;
+}
+
+.lumos-dark progressbar trough { background-color: #3a3d41; }
+.lumos-dark progressbar progress { background-color: #4d8db0; }
+
+button {
+  border-radius: 4px;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+button.lumos-primary {
+  background-image: none;
+  background-color: #2f6690;
+  color: #ffffff;
+  border: 1px solid #2f6690;
+  border-radius: 4px;
+  padding: 7px 18px;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+button.lumos-primary:hover {
+  background-color: #285a7f;
+  border-color: #285a7f;
+}
+
+button.lumos-primary:disabled { opacity: 0.5; }
+
+.lumos-dark button.lumos-primary {
+  background-color: #4d8db0;
+  border-color: #4d8db0;
+  color: #ffffff;
+}
+
+button.lumos-secondary {
+  background-image: none;
+  background-color: #ffffff;
+  color: #202326;
+  border: 1px solid #c6c3bc;
+  border-radius: 4px;
+  padding: 6px 14px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+button.lumos-secondary:hover {
+  background-color: #f0efec;
+  border-color: #9a9c9f;
+}
+
+button.lumos-secondary:disabled { opacity: 0.5; }
+
+.lumos-dark button.lumos-secondary {
+  background-color: #2c2f32;
+  color: #e7e4de;
+  border-color: #4a4d52;
+}
+
+.lumos-dark button.lumos-secondary:hover { background-color: #34373b; }
+
+button.lumos-ghost {
+  background: none;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: #4c5157;
+  padding: 6px 10px;
+}
+
+button.lumos-ghost:hover { background-color: #ebe9e5; color: #202326; }
+
+.lumos-dark button.lumos-ghost { color: #b5b8bd; }
+.lumos-dark button.lumos-ghost:hover { background-color: #34373b; color: #f0ede7; }
+
+/* Wallpaper picker tiles: the whole tile is the radio button. */
+button.lumos-tile {
+  background-image: none;
+  background-color: #ffffff;
+  border: 1px solid #d5d2cc;
+  border-radius: 6px;
+  padding: 8px;
+  box-shadow: none;
+}
+
+button.lumos-tile:hover { border-color: #8b8e92; }
+
+button.lumos-tile:checked {
+  border-color: #2f6690;
+  background-color: #eaf1f6;
+  box-shadow: inset 0 0 0 1px #2f6690;
+}
+
+.lumos-dark button.lumos-tile {
+  background-color: #26282b;
+  border-color: #3a3d41;
+}
+
+.lumos-dark button.lumos-tile:checked {
+  background-color: #2b3941;
+  border-color: #4d8db0;
+  box-shadow: inset 0 0 0 1px #4d8db0;
+}
+
+/* Mode picker: three linked, flat buttons. */
+.lumos-seg button {
+  background-image: none;
+  background-color: #ffffff;
+  color: #202326;
+  border: 1px solid #c6c3bc;
+  border-radius: 4px;
+  padding: 6px 14px;
+  margin-right: 4px;
+  box-shadow: none;
+  font-weight: 500;
+}
+
+.lumos-seg button:hover { background-color: #f0efec; }
+
+.lumos-seg button:checked {
+  background-color: #2f6690;
+  color: #ffffff;
+  border-color: #2f6690;
+  font-weight: 600;
+}
+
+.lumos-dark .lumos-seg button {
+  background-color: #2c2f32;
+  color: #e7e4de;
+  border-color: #4a4d52;
+}
+
+.lumos-dark .lumos-seg button:checked {
+  background-color: #4d8db0;
+  border-color: #4d8db0;
+  color: #ffffff;
+}
+
+/* --------------------------------------------------------------- footer -- */
+
+.lumos-nav {
+  background-color: #fbfaf8;
+  border-top: 1px solid #d8d5cf;
+  padding: 10px 20px;
+}
+
+.lumos-dark .lumos-nav {
+  background-color: #232426;
+  border-top-color: #36383b;
+}
+
+scrolledwindow undershoot,
+scrolledwindow overshoot {
+  background: none;
+  box-shadow: none;
+}
+
+scrolledwindow { border: none; }
+
+/* -------------------------------------------------- control center ---- */
+/* The always-available settings surface (lumos-control-center) uses the same
+ * window, cards and controls as the wizard; only the notebook tabs are new. */
+
+.lumos-cc-tabs > header {
+  background-color: transparent;
+  border: none;
+  padding: 0 16px;
+}
+
+.lumos-cc-tabs tab {
+  padding: 8px 12px;
+  margin: 0 2px;
+  border-radius: 0;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background-color: transparent;
+  color: #5a5f66;
+  font-size: 12px;
+  box-shadow: none;
+}
+
+.lumos-cc-tabs tab:hover {
+  color: #202326;
+  background-color: #ebe9e5;
+}
+
+.lumos-cc-tabs tab:checked {
+  background-color: transparent;
+  color: #202326;
+  border-bottom: 2px solid #2f6690;
+  font-weight: 600;
+}
+
+.lumos-dark .lumos-cc-tabs tab { color: #9fa2a8; }
+
+.lumos-dark .lumos-cc-tabs tab:hover {
+  background-color: #2b2e31;
+  color: #e7e4de;
+}
+
+.lumos-dark .lumos-cc-tabs tab:checked {
+  background-color: transparent;
+  color: #f0ede7;
+  border-bottom: 2px solid #4d8db0;
+}
+
+.lumos-cc-big {
+  font-size: 15px;
+  font-weight: 600;
+  color: #202326;
+}
+
+.lumos-dark .lumos-cc-big { color: #f0ede7; }
+
+.lumos-cc-value {
+  font-size: 12px;
+  color: #3c4147;
+}
+
+.lumos-dark .lumos-cc-value { color: #c2c5ca; }
+
+.lumos-cc-footer {
+  background-color: #fbfaf8;
+  border-top: 1px solid #d8d5cf;
+  padding: 6px 16px;
+}
+
+.lumos-dark .lumos-cc-footer {
+  background-color: #232426;
+  border-top-color: #36383b;
+}
+
+/* The Control Center runs a slightly denser scale than the wizard so its four
+ * tabs fit a 1024x600 screen without scrolling. */
+.lumos-cc .lumos-page {
+  padding: 12px 16px 16px 16px;
+}
+
+.lumos-cc .lumos-title {
+  font-size: 18px;
+}
+
+.lumos-cc .lumos-lede {
+  font-size: 12px;
+}
+
+.lumos-cc .lumos-card {
+  padding: 9px 12px;
+  margin: 0 0 6px 0;
+  border-radius: 6px;
+}
+
+.lumos-cc .lumos-label {
+  font-size: 11px;
+}
+
+spinscale,
+spinbutton {
+  background-image: none;
+  background-color: #ffffff;
+  border: 1px solid #c6c3bc;
+  border-radius: 4px;
+  box-shadow: none;
+  min-height: 26px;
+}
+
+spinbutton entry,
+spinscale entry {
+  background: none;
+  border: none;
+  border-radius: 0;
+  padding: 2px 6px;
+  box-shadow: none;
+  min-height: 22px;
+}
+
+spinbutton button,
+spinscale button {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0 6px;
+  min-height: 20px;
+}
+
+.lumos-dark spinbutton,
+.lumos-dark spinscale {
+  background-color: #1b1c1e;
+  border-color: #484b50;
+  color: #e7e4de;
+}
+
+.lumos-cc-footer button {
+  border-radius: 4px;
+  padding: 4px 10px;
+}
+
+.lumos-mono {
+  font-family: monospace;
+  font-size: 11px;
+  color: #4c5157;
+}
+
+.lumos-dark .lumos-mono { color: #b5b8bd; }

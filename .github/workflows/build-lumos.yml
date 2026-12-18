@@ -159,9 +159,10 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          grep -E '^(WIZARD_AUTOSTART|INSTALL_RESUME|HEADLESS_MODE|AUTOPILOT|CONTROL_CENTER|LUMOS_DATA|LEARNING_HOOK|MODE_STATUS|AUTOPILOT_STATUS|COMPRESSION|SQUASHFS_BYTES|LUMOS_INSTALL_PINS|WIZARD_SELFTEST_UNIT|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|HERMES_BROWSER|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SLIM|SIZE|MEASURED_ISO_BYTES|new squashfs layer)' \
+          grep -E '^(WIZARD_AUTOSTART|INSTALL_RESUME|LUMOS_ZRAM|HEADLESS_MODE|AUTOPILOT|CONTROL_CENTER|LUMOS_DATA|LEARNING_HOOK|MODE_STATUS|AUTOPILOT_STATUS|COMPRESSION|SQUASHFS_BYTES|LUMOS_INSTALL_PINS|WIZARD_SELFTEST_UNIT|LUMOS_WIZARD_SCRIPT|LUMOS_SKILLS|LUMOS_WALLPAPERS|HERMES_SKILLS_TAP|HERMES_BROWSER|OLLAMA_GPU_LIBS|OLLAMA_CPU_ONLY|SLIM|SIZE|MEASURED_ISO_BYTES|new squashfs layer)' \
             BUILD-LOG.txt || true
           for marker in WIZARD_AUTOSTART=enabled INSTALL_RESUME=enabled \
+                        LUMOS_ZRAM=enabled \
                         HEADLESS_MODE=enabled AUTOPILOT=enabled \
                         CONTROL_CENTER=ok LUMOS_DATA=ok LEARNING_HOOK=ok \
                         MODE_STATUS=ok AUTOPILOT_STATUS=ok \
@@ -173,7 +174,7 @@ jobs:
               exit 1
             fi
           done
-          echo "LumOS layer present: wizard, network installer, headless mode, autopilot, learning hook, Control Center, 35 skills, 6 wallpapers."
+          echo "LumOS layer present: wizard, network installer, zram swap, headless mode, autopilot, learning hook, Control Center, 35 skills, 6 wallpapers."
           grep '^COMPRESSION=' BUILD-LOG.txt || true
           grep '^SQUASHFS_BYTES=' BUILD-LOG.txt || true
 
@@ -190,7 +191,7 @@ jobs:
           bash scripts/test-learning-queue.sh
 
       # --- Section 12, step 7 ------------------------------------------------
-      - name: QEMU smoke test (3 GB RAM, KVM where available)
+      - name: QEMU smoke test (2 GB RAM, KVM where available)
         run: |
           set -euo pipefail
           SERIAL_LOG=qemu-serial.log
@@ -228,11 +229,12 @@ jobs:
           # Boot the image's own kernel and initrd directly (SeaBIOS linuxboot)
           # with the ISO attached as the live medium, so the serial log still
           # exercises casper, the squashfs and the desktop session.
-          # snapd alone can take 3-4 minutes on a 3 GB TCG/KVM guest, so allow
+          # snapd alone can take 3-4 minutes on a 2 GB TCG/KVM guest, so allow
           # 15 minutes for the whole boot before the assertions run.
+          # 2048 MB is the public minimum: the desktop must come up on 2 GB.
           sudo timeout --signal=TERM --kill-after=30s 900 \
             qemu-system-x86_64 \
-              -m 3072 -smp 2 "${ACCEL[@]}" \
+              -m 2048 -smp 2 "${ACCEL[@]}" \
               -kernel work/iso/casper/vmlinuz \
               -initrd work/iso/casper/initrd \
               -append "console=ttyS0,115200n8 systemd.show_status=1 ---" \
@@ -303,8 +305,9 @@ jobs:
             ACCEL=(-accel tcg -cpu max)
           fi
 
+          # 2048 MB: the wizard and the Control Center must render on 2 GB.
           qemu-system-x86_64 \
-            -m 3072 -smp 2 "${ACCEL[@]}" \
+            -m 2048 -smp 2 "${ACCEL[@]}" \
             -kernel work/iso/casper/vmlinuz \
             -initrd work/iso/casper/initrd \
             -append "console=ttyS0,115200n8 systemd.show_status=1 lumos.selftest=1 ---" \
@@ -398,6 +401,12 @@ jobs:
           fi
           echo "PASS: 4 Control Center screenshots captured from the running image"
           grep 'WIZARD_SELFTEST_CC_THEME' qemu-wizard-serial.clean.log || true
+          if grep -q 'LUMOS_ZRAM=ok' qemu-wizard-serial.clean.log; then
+            echo "PASS: $(grep 'LUMOS_ZRAM=ok' qemu-wizard-serial.clean.log | tail -1)"
+          else
+            echo "::warning::zram swap did not come up in the guest; the 2 GB run passed without it."
+            grep 'LUMOS_ZRAM' qemu-wizard-serial.clean.log || true
+          fi
 
           # The image does not ship Hermes: the guest runs the real installer
           # against a local fixture, so download -> hash -> run -> verify -> record
@@ -410,7 +419,7 @@ jobs:
             exit 1
           fi
 
-          # The three properties a 2009 laptop on flaky Wi-Fi depends on: a
+          # The three properties a computer on flaky Wi-Fi depends on: a
           # download that does not match its pin is never run, a full disk is
           # reported before the download, and a queued component finishes on the
           # resume path the boot unit and the wizard's button both use.
@@ -425,7 +434,7 @@ jobs:
             fi
           done
 
-      # The offline path for a laptop with no connection: the wizard's
+      # The offline path for a computer with no connection: the wizard's
       # "Install from file..." button takes this archive. It is a separate
       # artifact, so the ISO itself stays without a baked agent.
       - name: Build the offline Hermes bundle

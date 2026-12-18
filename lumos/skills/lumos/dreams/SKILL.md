@@ -14,7 +14,7 @@ Bedtime wind-down: a slow visual, a 3 minute breathing timer and Buddy reading t
 
 ## How to use it
 
-- Full-screen calm visual (dark aurora or glass wave), no notifications.
+- Full-screen calm visual (dark aurora or wave wallpaper), no notifications.
 - A three minute breathing timer with a gentle fade, skippable.
 - Buddy reads the Learner's own journal entry for today, calmly; if there is
   none, offer to write one first.
@@ -23,7 +23,7 @@ Bedtime wind-down: a slow visual, a 3 minute breathing timer and Buddy reading t
 
 ## Toggle behaviour
 
-Recommended off on a 3 GB laptop. Turning the skill off removes it from the prompt index and hides
+Recommended off for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
 its surface; it is never uninstalled. It owns a process, so turning it off also frees roughly 90 MB.
 
 ## Guardian

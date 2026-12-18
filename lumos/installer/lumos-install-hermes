@@ -72,7 +72,7 @@ OLLAMA_MODELS_DIR=/usr/share/ollama/.ollama/models
 # Free space each component needs, in MB, on both the download filesystem and
 # the install filesystem. Headroom is added on top by preflight_space unless
 # LUMOS_FREE_MB_REQUIRED sets an absolute requirement (the CI fixture does, so
-# a live guest with a small overlay is not judged by a laptop's disk).
+# a live guest with a small overlay is not judged by a fixed disk size).
 NEED_HERMES_MB=9000
 NEED_OLLAMA_MB=4000
 NEED_MODEL_MB=1500
@@ -585,7 +585,7 @@ install_ollama() {
     fi
   fi
 
-  # Section 4: the reference dv6 has no GPU and no AVX. CUDA/ROCm/oneAPI runners
+  # Section 4: low-power CPUs have no GPU and no AVX. CUDA/ROCm/oneAPI runners
   # are dead weight, and the shipped service must stay CPU-only and short-lived.
   installed_runners=$(du -sm /usr/lib/ollama 2>/dev/null | cut -f1 || echo 0)
   rm -rf /usr/lib/ollama/cuda_v* /usr/lib/ollama/rocm /usr/lib/ollama/oneapi 2>/dev/null || true

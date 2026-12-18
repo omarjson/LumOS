@@ -4,7 +4,7 @@ Documentation=https://github.com/omarjson/LumOS
 
 [Timer]
 # Nightly on a low-power box: the disk and the network are idle, and the
-# laptop is usually on mains. Persistent=true means a machine that was off at
+# machine is usually on mains. Persistent=true means a machine that was off at
 # 03:30 runs the pass once at the next boot instead of skipping the day.
 OnCalendar=*-*-* 03:30:00
 RandomizedDelaySec=45m

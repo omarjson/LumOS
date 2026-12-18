@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Compressed RAM swap for low-memory machines (run once at boot by
+# lumos-zram.service).
+#
+# A machine with 2 GB of RAM cannot spare disk for a swap file on a small
+# install, and a spinning disk is slow anyway. zram keeps the overflow in RAM,
+# compressed (about 2-3x for idle pages), so the desktop and the agent can both
+# stay open. It does nothing when the kernel has no zram module or when swap is
+# already active on zram0, and it never fails the boot.
+set -eu
+
+if swapon --show=NAME --noheadings 2>/dev/null | grep -q '^/dev/zram0$'; then
+  exit 0
+fi
+
+mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || echo 0)
+[ "${mem_kb:-0}" -gt 0 ] || exit 0
+size_mb=$((mem_kb / 2 / 1024))
+[ "$size_mb" -ge 128 ] || size_mb=128
+[ "$size_mb" -le 2048 ] || size_mb=2048
+
+if ! modprobe zram num_devices=1 2>/dev/null; then
+  echo "lumos-zram: kernel module zram is not available; skipping"
+  exit 0
+fi
+for _ in 1 2 3 4 5; do
+  [ -b /dev/zram0 ] && break
+  sleep 0.2
+done
+if [ ! -b /dev/zram0 ]; then
+  echo "lumos-zram: /dev/zram0 did not appear; skipping"
+  exit 0
+fi
+
+# zstd is the best ratio/speed trade on old CPUs; fall back to lzo, then the
+# kernel default, rather than skip swap entirely.
+if [ -w /sys/block/zram0/comp_algorithm ]; then
+  for algo in zstd lzo lzo-rle; do
+    if grep -qw "$algo" /sys/block/zram0/comp_algorithm; then
+      echo "$algo" >/sys/block/zram0/comp_algorithm 2>/dev/null || true
+      break
+    fi
+  done
+fi
+
+echo "${size_mb}M" >/sys/block/zram0/disksize
+mkswap /dev/zram0 >/dev/null
+swapon -p 100 /dev/zram0
+
+# Prefer the compressed swap over the disk, and keep reads small: the pages
+# that get swapped are mostly idle ones.
+sysctl -q -w vm.swappiness=120 2>/dev/null || true
+sysctl -q -w vm.page-cluster=0 2>/dev/null || true
+echo "lumos-zram: ${size_mb} MB compressed swap on /dev/zram0"

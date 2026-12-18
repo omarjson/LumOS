@@ -1,6 +1,6 @@
 ---
 name: lumos-power
-description: Low Power, Balanced and High Power profiles for the 3 GB reference laptop.
+description: Low Power, Balanced and High Power profiles for low-RAM computers.
 license: MIT
 metadata:
   lumos_module: 29
@@ -10,11 +10,11 @@ metadata:
 
 # Power
 
-Low Power, Balanced and High Power profiles for the 3 GB reference laptop.
+Low Power, Balanced and High Power profiles for low-RAM computers.
 
 ## How to use it
 
-- Low: local model only, gateway paused, 3 skills, light glass, CPU governor
+- Low: local model only, gateway paused, 3 skills, plain interface, CPU governor
   `powersave`. Balanced: local, gateway on, 6 skills. High: cloud allowed,
   gateway on, all skills.
 - Apply with `cpupower frequency-set -g <governor>` (or a polkit helper), stop
@@ -24,7 +24,7 @@ Low Power, Balanced and High Power profiles for the 3 GB reference laptop.
 
 ## Toggle behaviour
 
-Recommended on on a 3 GB laptop. Turning the skill off removes it from the prompt index and hides
+Recommended on for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
 its surface; it is never uninstalled. It owns a process, so turning it off also frees roughly 20 MB.
 
 ## Guardian

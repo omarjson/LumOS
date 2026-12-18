@@ -10,7 +10,7 @@
         "Ctrl+Alt+Delete opens the Xfce session dialog (lock, log out, restart).",
         "Print Screen captures the whole screen; Shift+Print Screen selects an area for Capture.",
         "Alt+F10 maximises, Alt+F11 fullscreens, and dragging to an edge tiles a window in Split Learn.",
-        "Ctrl+Shift+Esc starts Task Manager when a 3 GB machine feels stuck."
+        "Ctrl+Shift+Esc starts Task Manager when a low-RAM machine feels stuck."
       ]
     },
     {
@@ -56,7 +56,7 @@
     {
       "name": "Storage",
       "tips": [
-        "du -xh --max-depth=1 ~ | sort -h shows what is really using the 240 GB disk.",
+        "du -xh --max-depth=1 ~ | sort -h shows what is really using the disk.",
         "The local model is ~0.5 GB on disk; ollama list shows every model and its size.",
         "File Tools finds duplicate files before the disk gets tight.",
         "The ISO ships no model weights: the image stays ~4.2 GB and the weights are pulled once.",
@@ -77,7 +77,7 @@
       "name": "Repair",
       "tips": [
         "hermes doctor is the first check for a broken agent; Repair Mode wraps it with fan and disk checks.",
-        "df -h and free -h answer most 'the machine is slow' questions on a 3 GB laptop.",
+        "df -h and free -h answer most 'the machine is slow' questions.",
         "journalctl -b -p err shows this boot's errors without digging through every log.",
         "A full /var is often apt's cache: sudo apt clean frees it safely.",
         "If the desktop will not start, log in on a console and read ~/.xsession-errors."

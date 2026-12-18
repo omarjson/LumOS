@@ -44,8 +44,8 @@ shipping empty placeholders.
 | `lumos/configs/polkit/org.lumos.provision.policy` | lets the wizard create accounts through pkexec | `/usr/share/polkit-1/actions/` |
 | `lumos/skills/lumos/*/SKILL.md` | 35 Hermes skills, one per Section 8 module | `/opt/lumos/skills/lumos/`, then each user's `~/.hermes/skills/lumos/` |
 | `lumos/configs/skills.json` | the toggle list and RAM estimates the wizard shows | `/opt/lumos/configs/` |
-| `lumos/wallpapers/*.jpg` | six glassy wallpapers, three dark and three light | `/usr/share/backgrounds/lumos/` |
-| `lumos/configs/{gtk,xfconf,plank}/` | glass CSS, default Xfce backdrop, transparent dock | `/usr/share/lumos/gtk/`, `/etc/xdg/xfce4/`, copied into the user's home by the wizard |
+| `lumos/wallpapers/*.jpg` | six abstract wallpapers, three dark and three light | `/usr/share/backgrounds/lumos/` |
+| `lumos/configs/{gtk,xfconf,plank}/` | plain UI stylesheet, default Xfce backdrop, transparent dock | `/usr/share/lumos/gtk/`, `/etc/xdg/xfce4/`, copied into the user's home by the wizard |
 
 State is per user in `~/.lumos/` (`setup-state.json`, `setup.log`,
 `skills-state.json`), which is Section 3's rule that `~/.lumos` holds state and
@@ -122,7 +122,7 @@ The nine steps below are Section 12, in order.
    (the install base the live session stacks on top of) is remastered, together
    with its `minimal.size` and `minimal.manifest`. A single-layer
    `casper/filesystem.squashfs` ISO is still handled.
-7. **QEMU smoke test** - 3 GB RAM, 2 vCPU, `-accel kvm -cpu host` when
+7. **QEMU smoke test** - 2 GB RAM, 2 vCPU, `-accel kvm -cpu host` when
    `/dev/kvm` is usable (udev rule added first), otherwise `-accel tcg`, 600 s
    cap, serial log captured. The base ISO's GRUB menu lives inside the EFI boot
    image, so its kernel command line cannot be amended from the ISO tree: the
@@ -170,18 +170,22 @@ survive the reboot; the CI job mounts the disk image afterwards, asserts
 `WIZARD_SELFTEST_RESUME=ok from=5` and that all ten screens reported `ok=yes`,
 and uploads the PNGs as the **lumos-wizard-selftest** artifact. A screen that
 fails to build (the wizard would show "This step could not be shown") or that
-renders blank fails the build. Every capture is taken at **1024x600** (the dv6
-panel) and is checked for a minimum number of distinct colours, so a stylesheet
-that silently fails to load fails the build instead of shipping an unstyled
-wizard. One extra dark-theme pass captures screens 0 and 5 as
-`wizard-dark-*.png`.
+renders blank fails the build. Every capture is taken at **1024x600** (a common
+small panel size) and is checked for a minimum number of distinct colours, so a
+stylesheet that silently fails to load fails the build instead of shipping an
+unstyled wizard. One extra dark-theme pass captures screens 0 and 5 as
+`wizard-dark-*.png`. The guest runs on **2048 MB**, so the wizard and the
+Control Center must render inside 2 GB of RAM. The same guest records whether
+`lumos-zram` set up compressed RAM swap (`LUMOS_ZRAM=ok` on the serial log);
+the smoke test also boots the live desktop on 2048 MB.
 
 On the same Xvfb display, phase 2 then runs
 `/usr/local/bin/lumos-control-center --selftest`. Unlike the wizard, which
 paints itself entirely from LumOS's stylesheet, the Control Center's notebook
 tabs, buttons and scrollbars come from the desktop theme, so the harness picks
-the image's own theme (`Greybird` if `/usr/share/themes/Greybird` exists, and
-reports the name as `WIZARD_SELFTEST_CC_THEME`). It opens the real window at
+the image's own GTK theme and reports its name as
+`WIZARD_SELFTEST_CC_THEME` (the current Xubuntu 24.04.3 image ships Yaru). It
+opens the real window at
 1024x600, walks the four tabs and captures each as
 `control-center-<n>-<tab>.png`, checking the tab label, the page title, the
 PNG size and the number of distinct colours, and that Status, Autopilot and
@@ -488,15 +492,16 @@ Flags:
 
 ## What the QEMU test does and does not check
 
-Checked: the image boots, reaches `graphical.target`, and opens the live
-autologin session on the configured RAM size; the wizard unit is enabled when
-the layer provides it.
+Checked: the image boots to `graphical.target` and `lightdm` on **2 GB RAM**
+(the QEMU smoke test); the Setup Wizard renders all ten screens and the Control
+Center all four tabs at 1024x600 in a 2 GB guest, including a real reboot for
+resume; the installer works offline against the local fixture; and `lumos-zram`
+sets up compressed RAM swap (`LUMOS_ZRAM=ok` in the wizard test's serial log).
+The wizard unit is enabled when the layer provides it.
 
-Not checked: the Setup Wizard's ten screens (needs a graphical session and a
-screenshot test), install-to-disk on a dv6-like VM, per-user
-`hermes`/`hermes gateway` flows, offline model inference, idle RAM. Those are
-Section 13 items and need their own tests once the `lumos/` layer and wizard
-source are in the repository.
+Not checked: install-to-disk, per-user `hermes`/`hermes gateway` flows, offline
+model inference and measured idle RAM on physical hardware. Those need their
+own tests.
 
 ## Limitations to keep in mind
 
@@ -513,8 +518,9 @@ source are in the repository.
 * The first run needs a connection for the agent, the runtime and the weights
   (about 4 GB in total: ~2 GB Hermes, ~1.5 GB Ollama, ~0.53 GB weights). That is
   the trade for a smaller ISO and a pinned, verified agent; the offline bundle
-  artifact is the answer for a laptop with no network, and setup itself completes
-  without one. Every download is resumable, verified and queued for the next boot.
+  artifact is the answer for a computer with no network, and setup itself
+  completes without one. Every download is resumable, verified and queued for
+  the next boot.
 * Pinning has a cost: upstream publishes the Hermes installer on an unversioned
   URL, so the pin is the installer's bytes plus the agent commit. When Nous
   republishes that script, an older ISO refuses the online install (by design)

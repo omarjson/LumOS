@@ -45,11 +45,6 @@ except Exception as exc:  # pragma: no cover - only on a broken image
     sys.stderr.write("LumOS Setup: GTK 3 is unavailable (%s); not starting.\n" % exc)
     sys.exit(0)
 
-try:
-    import cairo  # pycairo, shipped with python3-gi-cairo; used for the glass wash
-except Exception:  # pragma: no cover
-    cairo = None
-
 HOME = os.path.expanduser("~")
 LUMOS_DIR = os.path.join(HOME, ".lumos")
 STATE_FILE = os.path.join(LUMOS_DIR, "setup-state.json")
@@ -69,7 +64,6 @@ REQUEST_DIR = "/var/lib/lumos/requests"
 INSTALL_NEED_MB = 9000
 INSTALL_HOST = "hermes-agent.nousresearch.com"
 HERMES_SKEL = os.path.join(LAYER, "hermes-skel")
-DEFAULT_BACKDROP = os.path.join(BACKDROP_DIR, "lumos-dark-glass-waves.jpg")
 
 LANGUAGES = [
     "English", "Arabic", "French", "Spanish", "German",
@@ -335,10 +329,10 @@ def minor_label(text):
 
 
 class Logo(Gtk.DrawingArea):
-    """The LumOS mark, drawn with cairo: no SVG loader, no icon theme, crisp at
-    every size. A soft gradient squircle with a white aperture ring."""
+    """The LumOS mark: a flat square with a white ring and dot. No SVG loader,
+    no icon theme, no gradient; it draws the same at every size."""
 
-    def __init__(self, size=40):
+    def __init__(self, size=28):
         super().__init__()
         self.size = size
         self.set_size_request(size, size)
@@ -347,7 +341,7 @@ class Logo(Gtk.DrawingArea):
         size = min(self.get_allocated_width(), self.get_allocated_height())
         if size <= 0:
             return False
-        radius = size * 0.28
+        radius = size * 0.18
         half_pi = 1.5707963
 
         cr.new_sub_path()
@@ -356,83 +350,17 @@ class Logo(Gtk.DrawingArea):
         cr.arc(radius, size - radius, radius, half_pi, 3.14159)
         cr.arc(radius, radius, radius, 3.14159, 3 * half_pi)
         cr.close_path()
-        cr.set_source_rgba(0.20, 0.40, 0.86, 1.0)
-        cr.fill_preserve()
-        cr.set_source_rgba(1, 1, 1, 0.16)
-        cr.set_line_width(max(1.0, size * 0.03))
-        cr.stroke()
-
-        # Aperture: an open ring with a soft inner dot.
-        cx = cy = size / 2.0
-        cr.set_line_width(max(1.5, size * 0.09))
-        cr.set_source_rgba(1, 1, 1, 0.94)
-        cr.arc(cx, cy, size * 0.26, 0.6, 0.6 + 5.2)
-        cr.stroke()
-        cr.set_source_rgba(1, 1, 1, 0.94)
-        cr.arc(cx, cy, size * 0.10, 0, 6.2832)
+        cr.set_source_rgba(0.184, 0.400, 0.565, 1.0)
         cr.fill()
-        return False
 
-
-class Backdrop(Gtk.DrawingArea):
-    """The blurred wallpaper behind the glass. The source image is decoded at
-    48x30, so painting it at any window size *is* the blur - cheap on a G2-class
-    GPU and identical under Xvfb in CI."""
-
-    def __init__(self):
-        super().__init__()
-        self.pixbuf = None
-        self.dark = False
-        self.cache = (None, None)
-        self.set_hexpand(True)
-        self.set_vexpand(True)
-        self.connect("draw", self.on_draw)
-
-    def set_path(self, path):
-        try:
-            self.pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 48, 30, True)
-            self.cache = (None, None)
-        except Exception as exc:
-            log("! backdrop %s: %s" % (path, exc))
-            return False
-        self.queue_draw()
-        return True
-
-    def on_draw(self, widget, cr):
-        width = widget.get_allocated_width()
-        height = widget.get_allocated_height()
-        cr.set_source_rgb(0.91, 0.94, 0.98)
-        cr.paint()
-        if self.pixbuf is None or width <= 0 or height <= 0:
-            return False
-        cached_size, cached_buf = self.cache
-        if cached_size != (width, height) or cached_buf is None:
-            try:
-                cached_buf = self.pixbuf.scale_simple(width, height, GdkPixbuf.InterpType.HYPER)
-            except Exception:
-                return False
-            self.cache = ((width, height), cached_buf)
-        Gdk.cairo_set_source_pixbuf(cr, cached_buf, 0, 0)
-        cr.paint()
-
-        # The readability wash, composited here so it can never be a layer the
-        # window manager forgets to draw.
-        if cairo is not None:
-            try:
-                gradient = cairo.LinearGradient(0, 0, 0, height)
-                if self.dark:
-                    gradient.add_color_stop_rgba(0.0, 0.04, 0.06, 0.10, 0.88)
-                    gradient.add_color_stop_rgba(0.5, 0.05, 0.08, 0.13, 0.93)
-                    gradient.add_color_stop_rgba(1.0, 0.04, 0.06, 0.11, 0.96)
-                else:
-                    gradient.add_color_stop_rgba(0.0, 0.94, 0.96, 0.99, 0.80)
-                    gradient.add_color_stop_rgba(0.5, 0.91, 0.94, 0.98, 0.86)
-                    gradient.add_color_stop_rgba(1.0, 0.93, 0.95, 0.99, 0.92)
-                cr.set_source(gradient)
-                cr.rectangle(0, 0, width, height)
-                cr.fill()
-            except Exception:
-                pass
+        cx = cy = size / 2.0
+        cr.set_line_width(max(1.2, size * 0.08))
+        cr.set_source_rgba(1, 1, 1, 0.95)
+        cr.arc(cx, cy, size * 0.26, 0, 6.2832)
+        cr.stroke()
+        cr.set_line_width(max(1.0, size * 0.07))
+        cr.arc(cx, cy, size * 0.10, 0, 6.2832)
+        cr.stroke()
         return False
 
 
@@ -473,10 +401,6 @@ class Wizard(Gtk.Window):
         self.load_css()
         self.apply_theme_class()
 
-        overlay = Gtk.Overlay()
-        self.backdrop = Backdrop()
-        overlay.add(self.backdrop)
-
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         outer.set_hexpand(True)
         outer.set_vexpand(True)
@@ -489,16 +413,13 @@ class Wizard(Gtk.Window):
         outer.pack_start(self.stack, True, True, 0)
 
         outer.pack_start(self.build_nav(), False, False, 0)
-        overlay.add_overlay(outer)
-        self.add(overlay)
+        self.add(outer)
 
         accel = Gtk.AccelGroup()
         self.add_accel_group(accel)
         for key, button in (("n", self.next_button), ("b", self.back_button), ("s", self.skip_button)):
             button.add_accelerator("clicked", accel, ord(key), Gdk.ModifierType.MOD1_MASK,
                                    Gtk.AccelFlags.VISIBLE)
-
-        self.backdrop.set_path(self.state.get("wallpaper") or DEFAULT_BACKDROP)
 
         start = int(self.state.get("screen") or 0)
         if start < 0 or start >= self.screens:
@@ -511,8 +432,8 @@ class Wizard(Gtk.Window):
         header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         header.get_style_context().add_class("lumos-header")
 
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        row.pack_start(Logo(38), False, False, 0)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        row.pack_start(Logo(26), False, False, 0)
         brand = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         brand.pack_start(title_label("LumOS Setup", "lumos-brand-title"), False, False, 0)
         self.brand_sub = Gtk.Label(label="", xalign=0)
@@ -572,8 +493,8 @@ class Wizard(Gtk.Window):
 
     def load_css(self):
         provider = Gtk.CssProvider()
-        for path in ("/usr/share/lumos/gtk/lumos-glass.css",
-                     os.path.join(LAYER, "configs", "gtk", "lumos-glass.css")):
+        for path in ("/usr/share/lumos/gtk/lumos-ui.css",
+                     os.path.join(LAYER, "configs", "gtk", "lumos-ui.css")):
             if os.path.exists(path):
                 try:
                     provider.load_from_path(path)
@@ -585,15 +506,11 @@ class Wizard(Gtk.Window):
                     log("! CSS %s failed: %s" % (path, exc))
 
     def set_dark(self, dark):
-        """One switch for the stylesheet class and the backdrop wash, so the two
-        can never disagree (a dark stylesheet over a light wash hides the text)."""
+        """Switch the stylesheet's dark variant."""
         context = self.get_style_context()
         context.remove_class("lumos-dark")
         if dark:
             context.add_class("lumos-dark")
-        if getattr(self, "backdrop", None) is not None:
-            self.backdrop.dark = bool(dark)
-            self.backdrop.queue_draw()
 
     def apply_theme_class(self):
         self.set_dark(self.state.get("theme") == "Dark")
@@ -615,35 +532,15 @@ class Wizard(Gtk.Window):
         box.get_style_context().add_class("lumos-card")
         title = kwargs.get("title")
         if title:
-            eyebrow = Gtk.Label(label=str(title).upper(), xalign=0)
-            eyebrow.get_style_context().add_class("lumos-eyebrow")
-            box.pack_start(eyebrow, False, False, 0)
+            heading = Gtk.Label(label=str(title), xalign=0)
+            heading.get_style_context().add_class("lumos-label")
+            box.pack_start(heading, False, False, 0)
         for child in children:
             if child is None:
                 continue
             box.pack_start(child, False, False, 0)
         self.page_box.pack_start(box, False, False, 0)
         return box
-
-    def hero(self, title, body, chips):
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
-        box.get_style_context().add_class("lumos-hero")
-        box.pack_start(Logo(64), False, False, 0)
-        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
-        column.pack_start(title_label(title, "lumos-card-title"), False, False, 0)
-        column.pack_start(lede_label(body), False, False, 0)
-        column.pack_start(self.chips(chips), False, False, 0)
-        box.pack_start(column, True, True, 0)
-        self.page_box.pack_start(box, False, False, 0)
-        return box
-
-    def chips(self, texts):
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        for text in texts:
-            label = Gtk.Label(label=text)
-            label.get_style_context().add_class("lumos-pill")
-            row.pack_start(label, False, False, 0)
-        return row
 
     def entry(self, key, initial="", password=False, placeholder=""):
         widget = Gtk.Entry()
@@ -705,24 +602,6 @@ class Wizard(Gtk.Window):
             self.widgets[key].append((option, button))
             box.pack_start(button, False, False, 0)
         return box
-
-    def tile(self, title, body, badge=None, group=None, on_toggle=None):
-        button = Gtk.RadioButton.new_from_widget(group)
-        button.get_style_context().add_class("lumos-tile")
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        head.pack_start(title_label(title, "lumos-card-title"), True, True, 0)
-        if badge:
-            pill = Gtk.Label(label=badge)
-            pill.get_style_context().add_class("lumos-pill")
-            head.pack_end(pill, False, False, 0)
-        box.pack_start(head, False, False, 0)
-        box.pack_start(minor_label(body), False, False, 0)
-        box.show_all()
-        button.add(box)
-        if on_toggle:
-            button.connect("toggled", on_toggle)
-        return button
 
     # -- navigation ---------------------------------------------------------
 
@@ -855,15 +734,15 @@ class Wizard(Gtk.Window):
     def screen_0(self):
         page = self.page(
             "Welcome to LumOS",
-            "A calm computer that runs its own AI. Everything you do stays on "
-            "this machine unless you choose otherwise. Setup takes about ten "
-            "minutes and you can skip any step.",
+            "LumOS is a desktop that runs its own AI. Everything stays on this "
+            "computer unless you choose to share it. Setup takes about ten "
+            "minutes, and you can skip any step.",
         )
-        self.hero(
-            "Your laptop, with a brain on board",
-            "Profiles, the on-device brain, your skills and your look. Nothing "
-            "here leaves the machine unless you ask it to.",
-            ["Private by default", "Works offline", "Yours to keep"],
+        self.card(
+            body_label("Creates a Guardian profile and Learner profiles.\n"
+                       "Sets up Hermes, the local model and your skills.\n"
+                       "Applies your wallpaper, theme and accessibility choices."),
+            title="What setup does",
         )
         self.card(self.combo("language", LANGUAGES, self.state["language"]), title="Language")
         self.card(
@@ -890,9 +769,8 @@ class Wizard(Gtk.Window):
     def screen_1(self):
         page = self.page(
             "Wi-Fi and updates",
-            "LumOS works offline. A connection is needed once, to fetch the "
-            "Hermes brain, Ollama and the local model, and for Ubuntu's "
-            "security updates.",
+            "LumOS works offline. A connection is needed once, for Hermes, "
+            "Ollama, the local model and Ubuntu's security updates.",
         )
         self.wifi_list = Gtk.ComboBoxText()
         self.widgets["wifi_list"] = self.wifi_list
@@ -1051,8 +929,8 @@ class Wizard(Gtk.Window):
     def screen_3(self):
         page = self.page(
             "Hermes brain",
-            "LumOS is powered by Hermes Agent. The brain, the skills and the "
-            "memory run on this laptop; only model inference can go to the "
+            "LumOS is powered by Hermes Agent. The agent, the skills and the "
+            "memory run on this computer; only model inference can go to the "
             "cloud, and only if you allow it.",
         )
         self.hermes_status = Gtk.Label(label="Checking Hermes...", xalign=0)
@@ -1282,7 +1160,7 @@ class Wizard(Gtk.Window):
         if rc == 0 and hermes_installed():
             if self.install_progress is not None:
                 self.install_progress.set_fraction(1.0)
-            self.install_state.set_text("Hermes is installed on this laptop.")
+            self.install_state.set_text("Hermes is installed on this computer.")
             self.refresh_hermes()
         else:
             last = (output.strip().splitlines() or ["no details"])[-1][:180]
@@ -1345,8 +1223,8 @@ class Wizard(Gtk.Window):
     def screen_4(self):
         page = self.page(
             "Connect Buddy to your phone",
-            "The Hermes gateway runs on this laptop, so a message from your "
-            "phone reaches the brain here. Linking needs an account on the "
+            "The Hermes gateway runs on this computer, so a message from your "
+            "phone reaches the agent here. Linking needs an account on the "
             "service, and you can skip it now and do it later.",
         )
         if hermes_installed():
@@ -1432,9 +1310,10 @@ class Wizard(Gtk.Window):
             self.model_state,
             self.model_progress,
             self.model_button,
-            minor_label("0.8B is ~533 MB and fits a 3 GB laptop. 2B and 4B are "
-                        "smarter but need more RAM and more disk. The weights are "
-                        "not baked into the image, so they arrive here."),
+            minor_label("0.8B is about 533 MB and is the lightest option; it "
+                        "runs on a 2 GB computer. 2B and 4B are smarter but need "
+                        "more RAM and more disk. The weights are not part of the "
+                        "installer image, so they arrive here."),
             title="Local (on device, private)",
         )
         self.update_model_state()
@@ -1469,13 +1348,14 @@ class Wizard(Gtk.Window):
         ready = model_bytes >= MODEL_READY_BYTES
         if ready:
             self.model_state.set_text(
-                "Local model ready on this laptop (%d MB)." % (model_bytes // (1024 * 1024)))
+                "Local model ready on this computer (%d MB)." % (model_bytes // (1024 * 1024)))
             if self.model_button is not None:
                 self.model_button.set_label("Check again")
         else:
             self.model_state.set_text(
-                "Local model: not downloaded yet. The image leaves it out to stay "
-                "small, so pull it once here (or later from Settings > Models).")
+                "Local model: not downloaded yet. The model is not in the "
+                "installer image, so pull it once here (or later from Settings > "
+                "Models).")
         if self.model_button is not None:
             self.model_button.set_sensitive(not self.model_busy)
 
@@ -1663,7 +1543,8 @@ class Wizard(Gtk.Window):
             content.pack_start(minor_label(label), False, False, 0)
             content.show_all()
             button.add(content)
-            button.connect("toggled", lambda _b, p=path: self.preview_wallpaper(p))
+            button.connect("toggled", lambda b, p=path: self.preview_wallpaper(p)
+                           if b.get_active() else None)
             grid.attach(button, position % 2, position // 2, 1, 1)
             self.wallpaper_widgets.append((path, button))
         if not wallpapers:
@@ -1673,9 +1554,8 @@ class Wizard(Gtk.Window):
         return page
 
     def preview_wallpaper(self, path):
-        if self.backdrop.set_path(path):
-            self.state["wallpaper"] = path
-            self.save()
+        self.state["wallpaper"] = path
+        self.save()
 
     def _collect_7(self):
         self.state["playful"] = self.widgets["playful"].get_active()
@@ -1695,7 +1575,7 @@ class Wizard(Gtk.Window):
         page = self.page(
             "Backup and privacy",
             "Backups are yours: encrypted if you want, to a USB drive, a folder, "
-            "or Google Drive. Memory and journal stay on this laptop.",
+            "or Google Drive. Memory and journal stay on this computer.",
         )
         backup = self.state["backup"]
         self.card(
@@ -1947,10 +1827,10 @@ class Wizard(Gtk.Window):
         page.get_style_context().add_class("lumos-page")
         self.widgets = {}
         self.page_box = page
-        self.hero("LumOS is ready",
-                  "Your profiles are set up and your desktop is ready. Anything "
-                  "here can be changed later.",
-                  ["Private", "On device", "Updatable"])
+        page.pack_start(title_label("LumOS is ready"), False, False, 0)
+        page.pack_start(lede_label("Your profiles are set up and your desktop is "
+                                   "ready. Anything here can be changed later."),
+                        False, False, 0)
         self.card(body_label("\n".join(lines)), title="What happened")
         close = Gtk.Button(label="Go to the desktop")
         close.get_style_context().add_class("lumos-primary")
@@ -2079,8 +1959,8 @@ def selftest(outdir, until=None, expect=None):
 
     window = Wizard(autostart=False)
     window.move(0, 0)
-    # The dv6 panel is 1024x600: capture the screens at the resolution they are
-    # designed for, not at the default window size.
+    # A common small panel is 1024x600: capture the screens at that size, not
+    # at the default window size.
     window.resize(1024, 600)
     window.show_all()
     pump(1.5)
@@ -2136,7 +2016,7 @@ def selftest(outdir, until=None, expect=None):
     resume = min(last + 1, window.screens - 1)
 
     # One dark-theme pass, so a broken dark stylesheet is visible in CI instead
-    # of only on a user's laptop.
+    # of only on a user's machine.
     dark_ok = True
     window.set_dark(True)
     for index in (0, 5):

@@ -1,10 +1,10 @@
 # LumOS v1
 
-A calm, glassy Xubuntu 24.04 LTS laptop that runs its own AI: a ten-screen Setup
-Wizard, Guardian and Learner profiles, 35 on-device Hermes skills, and a local
-model for offline work. Built for a 2009 HP Pavilion dv6 (Core 2 Duo T6400, 3 GB
-RAM, Intel GMA 4500MHD) and for any low-power PC that should still get a modern
-desktop.
+A calm Xubuntu 24.04 LTS desktop that runs its own AI: a ten-screen Setup
+Wizard, Guardian and Learner profiles, 35 Hermes skills, and a local model for
+offline work. It is built for ordinary x86-64 computers: 2 GB of RAM and no
+special hardware. The Setup Wizard and Control Center are plain GTK 3 screens
+that fit next to the Xfce desktop, without glass effects or wallpaper layers.
 
 - **Base:** Xubuntu 24.04.3 LTS (Xfce), updatable until 31 May 2029 with `apt`.
 - **Brain:** [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT),
@@ -20,7 +20,7 @@ desktop.
   a broken screen. One command switches between them.
 - **Autopilot:** nightly `apt` and `hermes update`, plus a local learning pass
   that turns the day's Journal and notes into a digest for the next session.
-- **Control Center:** one glass window for status, mode, autopilot, first-run
+- **Control Center:** one small window for status, mode, autopilot, first-run
   downloads and the learning digests.
 
 The build spec is [`LumOS-AI-Agent-Prompt.md`](LumOS-AI-Agent-Prompt.md); the
@@ -55,8 +55,8 @@ release assets of 2 GiB or more.
    and every step can be skipped. Afterwards the Control Center is in the menu
    and on the dock for status, updates, learning and headless mode.
 
-On a 3 GB dv6, expect the desktop in a couple of minutes and setup to take about
-ten - plus the download in step 5 below.
+Expect setup to take about ten minutes, plus the downloads below. The desktop
+uses compressed RAM swap (zram) automatically when memory gets tight.
 
 ## First run downloads
 
@@ -72,7 +72,7 @@ Nothing below is baked into the ISO: the wizard installs each piece through
 
 All three are optional, skippable and retryable; the desktop works without them.
 
-First-run downloads are built for a laptop on a weak connection:
+First-run downloads are built for a computer on a slow connection:
 
 - **Pinned, not "latest".** Every installer is a fixed version with an expected
   byte size and SHA256 in the image. The download is checked before anything
@@ -126,7 +126,7 @@ only local files; every change goes through `pkexec` and asks for authorization:
 | Headless | switch boot mode, show SSH and gateway access details |
 | Learn | the nightly digests, the queue state, observation count and a small offline reference |
 
-The window is laid out for 1024x600 (the reference laptop): headline cards and
+The window is laid out for 1024x600 screens: headline cards and
 detail rows sit side by side instead of stacking past the footer, and the pages
 that fit are meant to fit without scrolling.
 
@@ -195,15 +195,15 @@ captures its four tabs as `control-center-*.png`, so the layout is checked at
 1024x600 against the real Xubuntu theme and not only against a developer's
 scratch build.
 
-## Hardware
+## Requirements
 
 | | |
 | --- | --- |
-| CPU | Core 2 Duo T6400, 2 GHz (SSE4.1, no AVX) - inference stays on the CPU runner |
-| RAM | 3 GB (idle target 600-700 MB with the model unloaded) |
-| Disk | 240 GB HDD |
-| GPU | Intel GMA 4500MHD, out of the box with the LTS HWE stack |
-| Display | 1024x600 - every wizard screen is designed and tested at that size |
+| CPU | x86-64, dual-core; inference stays on the CPU runner, no AVX or GPU needed |
+| RAM | 2 GB minimum, tested by the CI build on a 2 GB virtual machine; idle target 600-700 MB with the model unloaded; zram swap enabled automatically |
+| Disk | 25 GB free for the install, plus about 4 GB on first run for Hermes, Ollama and the weights |
+| Display | 1024x600 or larger - both windows are designed and tested at that size |
+| Network | Optional. Setup finishes offline; the agent, runtime and model download later |
 
 ## Repository layout
 
@@ -211,12 +211,12 @@ scratch build.
 | --- | --- |
 | `lumos/wizard/` | the ten-screen GTK 3 Setup Wizard and its first-boot helpers |
 | `lumos/installer/` | `lumos-install-hermes`: first-run install of Hermes, Ollama and the model |
-| `lumos/system/` | `lumos-mode` (desktop/headless), the headless session helper and `lumos-autopilot` |
+| `lumos/system/` | `lumos-mode` (desktop/headless), the headless session helper, `lumos-autopilot` and `lumos-zram` (compressed RAM swap) |
 | `lumos/control-center/` | the GTK 3 Control Center |
 | `lumos/data/` | small offline data packs (reference tips, radio stations) |
 | `lumos/skills/lumos/` | 35 Hermes skills, one per Section 8 module |
-| `lumos/configs/` | glass stylesheet, systemd units and timer, polkit action, plank dock, xfconf |
-| `lumos/wallpapers/` | six glassy wallpapers, three dark and three light |
+| `lumos/configs/` | plain UI stylesheet, systemd units and timer, polkit action, plank dock, xfconf |
+| `lumos/wallpapers/` | six abstract wallpapers, three dark and three light |
 | `lumos/test/` | CI-only wizard selftest harness and its installer fixture |
 | `scripts/build-lumos.sh` | remasters the pinned Xubuntu ISO into `LumOS-v1-FULL.iso` |
 | `scripts/build-hermes-bundle.sh` | builds the offline `hermes-skel.tar.zst` bundle |

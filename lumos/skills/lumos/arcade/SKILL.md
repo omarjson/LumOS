@@ -23,7 +23,7 @@ Code Battle board plus offline classics: chess, solitaire and a typing drill.
 
 ## Toggle behaviour
 
-Recommended off on a 3 GB laptop. Turning the skill off removes it from the prompt index and hides
+Recommended off for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
 its surface; it is never uninstalled. It owns a process, so turning it off also frees roughly 60 MB.
 
 ## Guardian

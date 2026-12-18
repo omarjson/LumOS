@@ -71,6 +71,14 @@ if [ "$ready" -ne 1 ]; then
 fi
 say "WIZARD_SELFTEST_XVFB=ok"
 
+# Compressed RAM swap is what lets the desktop, Xvfb and the wizard share 2 GB.
+# The unit is generic and runs on the live medium too; report whether it came up.
+if swapon --show=NAME --noheadings 2>/dev/null | grep -q '^/dev/zram0$'; then
+  say "LUMOS_ZRAM=ok $(swapon --show=NAME,SIZE --noheadings 2>/dev/null | grep '^/dev/zram0' | tr -s ' ' || true)"
+else
+  say "LUMOS_ZRAM=unavailable"
+fi
+
 if [ ! -f "$SHARE/phase1.done" ]; then
   say "WIZARD_SELFTEST_PHASE=1"
   python3 "$WIZARD" --selftest "$SHARE/screenshots" --selftest-until 4 \

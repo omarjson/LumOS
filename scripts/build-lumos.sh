@@ -344,6 +344,8 @@ for required in \
   opt/lumos/system/lumos-headless \
   opt/lumos/system/lumos-autopilot \
   opt/lumos/system/lumos-learning-hook \
+  opt/lumos/system/lumos-zram \
+  opt/lumos/configs/systemd/lumos-zram.service \
   opt/lumos/configs/systemd/lumos-headless.service \
   opt/lumos/configs/systemd/lumos-autopilot.service \
   opt/lumos/configs/systemd/lumos-autopilot.timer \
@@ -383,6 +385,10 @@ install -m 0755 "$ROOTFS/opt/lumos/system/lumos-autopilot" \
 # what turns the nightly queue into context for the next session.
 install -m 0755 "$ROOTFS/opt/lumos/system/lumos-learning-hook" \
   "$ROOTFS/usr/local/lib/lumos/lumos-learning-hook"
+# Compressed RAM swap: what lets a 2 GB machine keep the desktop and the agent
+# open. The script is a no-op when the kernel has no zram module.
+install -m 0755 "$ROOTFS/opt/lumos/system/lumos-zram" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-zram"
 install -m 0755 "$ROOTFS/opt/lumos/control-center/lumos-control-center.py" \
   "$ROOTFS/usr/local/bin/lumos-control-center"
 install -d -m 0755 "$ROOTFS/etc/lumos" "$ROOTFS/usr/share/lumos/data" \
@@ -397,8 +403,8 @@ printf 'LUMOS_AUTOUPDATE=on\nLUMOS_AUTOLEARN=on\nLUMOS_UPDATE_INTERVAL_HOURS=24\
 printf 'desktop\n' >"$ROOTFS/etc/lumos/mode"
 chmod 0644 "$ROOTFS/etc/lumos/autopilot.conf" "$ROOTFS/etc/lumos/mode"
 log "LUMOS_INSTALLER=ok"
-install -m 0644 "$ROOTFS/opt/lumos/configs/gtk/lumos-glass.css" \
-  "$ROOTFS/usr/share/lumos/gtk/lumos-glass.css"
+install -m 0644 "$ROOTFS/opt/lumos/configs/gtk/lumos-ui.css" \
+  "$ROOTFS/usr/share/lumos/gtk/lumos-ui.css"
 install -m 0644 "$ROOTFS/opt/lumos/configs/polkit/org.lumos.provision.policy" \
   "$ROOTFS/usr/share/polkit-1/actions/org.lumos.provision.policy"
 install -m 0644 "$ROOTFS/opt/lumos/configs/xfconf/xfce4-desktop.xml" \
@@ -438,6 +444,14 @@ chroot "$ROOTFS" systemctl --root=/ enable lumos-install-resume.service >>"$LOG_
 [ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-install-resume.service" ] \
   || die "lumos-install-resume.service is not linked into multi-user.target"
 log "INSTALL_RESUME=enabled"
+# zram for low-memory machines (inert when the kernel has no zram module).
+install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-zram.service" \
+  "$ROOTFS/etc/systemd/system/lumos-zram.service"
+chroot "$ROOTFS" systemctl --root=/ enable lumos-zram.service >>"$LOG_FILE" 2>&1 \
+  || die "could not enable lumos-zram.service"
+[ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-zram.service" ] \
+  || die "lumos-zram.service is not linked into multi-user.target"
+log "LUMOS_ZRAM=enabled"
 # Headless is enabled but inert until lumos-mode headless creates
 # /etc/lumos/headless. The autopilot timer is live: it is the update/learning
 # schedule the Control Center switches on or off.
@@ -518,7 +532,7 @@ HERMES_INSTALLER_SHA256=$fixture_sha
 HERMES_INSTALLER_BYTES=$fixture_bytes
 LUMOS_PREFLIGHT_NET=0
 # A live guest keeps /opt on a small overlay; the fixture is 208 bytes, so the
-# laptop-sized disk requirement would reject a download that is fine here.
+# fixed disk-size requirement would reject a download that is fine here.
 LUMOS_FREE_MB_REQUIRED=0
 LUMOS_TEST_INSTALLER=1
 EOF
@@ -551,7 +565,7 @@ if [ "$HERMES_BAKED" -eq 1 ]; then
 
   # Per-user provisioning copies this tree into each home, so every account must
   # be able to read it. Do it here, once: a chmod -R at first boot would trigger
-  # an overlayfs copy-up of the whole runtime and stall a 3 GB laptop.
+  # an overlayfs copy-up of the whole runtime and stall a low-RAM machine.
   chmod -R a+rX "$ROOTFS$HERMES_SKEL"
   log "HERMES_SKEL_PERMS=ok"
 
@@ -683,7 +697,7 @@ EOF
 
   # Section 4: CPU-only inference. When Ollama's tarball ships CUDA, ROCm or
   # oneAPI runners (some versions do, some do not), they are dead weight on the
-  # reference dv6: they need AVX and a GPU it does not have. Drop them and keep
+  # low-power CPUs: they need AVX and a GPU it does not have. Drop them and keep
   # the plain cpu runner.
   gpu_bytes=0
   for gpu_path in "$ROOTFS"/usr/lib/ollama/cuda_v* "$ROOTFS"/usr/lib/ollama/rocm \

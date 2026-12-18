@@ -26,7 +26,7 @@ Local and internet radio with VLC, a small station list, a sleep timer and one f
 
 ## Toggle behaviour
 
-Recommended off on a 3 GB laptop. Turning the skill off removes it from the prompt index and hides
+Recommended off for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
 its surface; it is never uninstalled. It owns a process, so turning it off also frees roughly 50 MB.
 
 ## Guardian

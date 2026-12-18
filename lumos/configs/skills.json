@@ -229,7 +229,7 @@
     "number": 29,
     "default": true,
     "ram_mb": 20,
-    "summary": "Low Power, Balanced and High Power profiles for the 3 GB reference laptop."
+    "summary": "Low Power, Balanced and High Power profiles for low-RAM computers."
   },
   {
     "id": "fan-controls",

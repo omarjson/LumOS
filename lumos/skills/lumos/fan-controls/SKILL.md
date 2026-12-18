@@ -15,7 +15,7 @@ Fan profiles (manual/auto) for laptops that expose a fan interface.
 ## How to use it
 
 - Detect what the hardware actually offers (`thinkpad_acpi`, `dell-smm-hwmon`,
-  `asus-wmi`); on a dv6 there is usually no fan interface, so say that plainly
+  `asus-wmi`); many laptops have no fan interface, so say that plainly
   instead of pretending to control it.
 - Where a PWM interface exists, write to `/sys/class/hwmon/*/pwm*` through a
   polkit helper and restore `auto` on disable.
@@ -25,7 +25,7 @@ Fan profiles (manual/auto) for laptops that expose a fan interface.
 
 ## Toggle behaviour
 
-Recommended on on a 3 GB laptop. Turning the skill off removes it from the prompt index and hides
+Recommended on for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
 its surface; it is never uninstalled. It owns a process, so turning it off also frees roughly 10 MB.
 
 ## Guardian

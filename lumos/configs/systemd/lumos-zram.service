@@ -1,0 +1,14 @@
+[Unit]
+Description=LumOS compressed RAM swap (zram)
+Documentation=https://github.com/omarjson/LumOS
+After=local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/lumos/lumos-zram
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target
