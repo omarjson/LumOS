@@ -77,8 +77,16 @@ fi
 rm -f "$hermes_tmp"
 
 commit=$(pin HERMES_PIN_COMMIT)
-if ! curl -fsSL --max-time 60 -o /dev/null \
-     "https://api.github.com/repos/NousResearch/hermes-agent/commits/$commit"; then
+commit_ok=0
+for _ in 1 2 3; do
+  if curl -fsSL --max-time 60 -o /dev/null \
+       "https://api.github.com/repos/NousResearch/hermes-agent/commits/$commit"; then
+    commit_ok=1
+    break
+  fi
+  sleep 5
+done
+if [ "$commit_ok" -ne 1 ]; then
   say "::error::the pinned Hermes commit $commit does not exist upstream"
   fail=1
 fi

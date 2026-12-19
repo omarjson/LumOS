@@ -759,6 +759,23 @@ else
   log "OLLAMA_BAKED=0 (the Setup Wizard installs Ollama, then the model, on first run)"
 fi
 
+# -------------------------------------------------------- idle RAM trimming --
+# Phase 1: services that are useful on a full desktop but cost RAM on a 2 GB
+# machine. They stay installed (so a user can enable them) and are masked by
+# default; nothing a shipped feature needs depends on them.
+for svc in cups-browsed avahi-daemon bluetooth ModemManager snapd; do
+  if [ -f "$ROOTFS/etc/systemd/system/$svc.service" ] || \
+     [ -f "$ROOTFS/lib/systemd/system/$svc.service" ] || \
+     [ -f "$ROOTFS/usr/lib/systemd/system/$svc.service" ]; then
+    chroot "$ROOTFS" systemctl --root=/ disable "$svc.service" >>"$LOG_FILE" 2>&1 || true
+    chroot "$ROOTFS" systemctl --root=/ mask "$svc.service" >>"$LOG_FILE" 2>&1 || true
+    log "IDLE_TRIM=masked $svc"
+  else
+    log "IDLE_TRIM=absent $svc"
+  fi
+done
+log "IDLE_TRIM_DONE=masked cups-browsed avahi-daemon bluetooth ModemManager snapd"
+
 # ------------------------------------------------------------------- cleanup --
 # Slim the image: this is the difference between a remaster and the smallest
 # image the payload allows. Everything removed here is documentation, cache or
