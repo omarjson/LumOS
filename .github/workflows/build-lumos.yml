@@ -190,6 +190,50 @@ jobs:
           bash scripts/test-hermes-bundle.sh
           bash scripts/test-learning-queue.sh
 
+      # --- DeskDive RAM measurement (host, Xvfb) ------------------------------
+      # DeskDive's process RSS does not depend on the 2 GB guest: it is the same
+      # binary on the same glibc. Measuring it on the runner under a virtual
+      # display is simpler and more reliable than booting it in the guest, and
+      # gives the number needed to decide on integration.
+      - name: Measure DeskDive RAM under Xvfb
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb
+          rm -rf /tmp/dd && mkdir /tmp/dd && cd /tmp/dd
+          curl -fsSL -o deskdive.tar.gz \
+            https://github.com/lymvista/DeskDive/releases/download/v0.4.0/deskdive-x86_64-unknown-linux-gnu.tar.gz
+          tar -xzf deskdive.tar.gz
+          chmod +x deskdive
+
+          Xvfb :99 -screen 0 1280x800x24 >/tmp/dd/xvfb.log 2>&1 &
+          XVFBPID=$!
+          export DISPLAY=:99
+          sleep 2
+
+          ./deskdive daemon run >/tmp/dd/daemon.log 2>&1 &
+          DDPID=$!
+          peak=0
+          for i in $(seq 1 20); do
+            if [ -r "/proc/$DDPID/status" ]; then
+              hwm=$(awk '/^VmHWM:/{print $2}' "/proc/$DDPID/status")
+              [ -n "$hwm" ] && peak=$hwm
+            else
+              break
+            fi
+            sleep 1
+          done
+          kill "$DDPID" 2>/dev/null || true
+          wait "$DDPID" 2>/dev/null || true
+          kill "$XVFBPID" 2>/dev/null || true
+          wait "$XVFBPID" 2>/dev/null || true
+
+          if [ "$peak" -gt 0 ]; then
+            echo "DESKDIVE_RSS_MB=$((peak / 1024)) (peak RSS of deskdive daemon under Xvfb on the CI runner)"
+          else
+            echo "::warning::DeskDive did not stay up long enough to measure; daemon log:"
+            tail -10 /tmp/dd/daemon.log || true
+          fi
+
       # --- Section 12, step 7 ------------------------------------------------
       - name: QEMU smoke test (2 GB RAM, KVM where available)
         run: |
@@ -237,7 +281,7 @@ jobs:
               -m 2048 -smp 2 "${ACCEL[@]}" \
               -kernel work/iso/casper/vmlinuz \
               -initrd work/iso/casper/initrd \
-              -append "console=ttyS0,115200n8 systemd.show_status=1 lumos.ramprobe=1 lumos.deskdiveprobe=1 ---" \
+              -append "console=ttyS0,115200n8 systemd.show_status=1 lumos.ramprobe=1 ---" \
               -drive file="$ISO_NAME",media=cdrom,readonly=on \
               -display none -vga std \
               -serial "file:$SERIAL_LOG" \
@@ -287,15 +331,6 @@ jobs:
             exit 1
           else
             echo "::warning::no IDLE_RAM_MB reading captured under TCG within the timeout; not failing the build."
-          fi
-
-          # DeskDive RAM on the 2 GB guest (probe runs only with lumos.deskdiveprobe=1).
-          if grep -q 'DESKDIVE_RSS_MB=' "$SERIAL_CLEAN"; then
-            echo "DeskDive RAM on 2 GB guest: $(grep -o 'DESKDIVE_RSS_MB=[^ ]*' "$SERIAL_CLEAN" | tail -n 1)"
-          elif grep -q 'KVM_AVAILABLE' .kvm-state; then
-            echo "::warning::2 GB guest reached graphical.target but no DESKDIVE_RSS_MB reading was captured."
-          else
-            echo "::warning::no DESKDIVE_RSS_MB reading captured under TCG within the timeout; not failing the build."
           fi
 
       # --- Section 12, step 7 (graphical): the ten wizard screens -----------
