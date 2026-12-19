@@ -345,7 +345,7 @@ for required in \
   opt/lumos/system/lumos-autopilot \
   opt/lumos/system/lumos-learning-hook \
   opt/lumos/system/lumos-zram \
-  opt/lumos/system/lumos-idle-ram-report \
+  opt/lumos/system/lumos-idle-ram \
   opt/lumos/configs/systemd/lumos-zram.service \
   opt/lumos/configs/systemd/lumos-idle-ram.service \
   opt/lumos/configs/systemd/lumos-headless.service \
@@ -391,8 +391,8 @@ install -m 0755 "$ROOTFS/opt/lumos/system/lumos-learning-hook" \
 # open. The script is a no-op when the kernel has no zram module.
 # Idle RAM probe: inert in production (gated by lumos.ramprobe=1 on the kernel
 # command line); the 2 GB QEMU smoke test enables it to capture a real figure.
-install -m 0755 "$ROOTFS/opt/lumos/system/lumos-idle-ram-report" \
-  "$ROOTFS/usr/local/lib/lumos/lumos-idle-ram-report"
+install -m 0755 "$ROOTFS/opt/lumos/system/lumos-idle-ram" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-idle-ram"
 install -m 0755 "$ROOTFS/opt/lumos/system/lumos-zram" \
   "$ROOTFS/usr/local/lib/lumos/lumos-zram"
 install -m 0755 "$ROOTFS/opt/lumos/control-center/lumos-control-center.py" \

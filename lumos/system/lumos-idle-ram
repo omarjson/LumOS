@@ -3,9 +3,9 @@
 # Idle RAM probe for the 2 GB QEMU smoke test.
 #
 # Inert in production: lumos-idle-ram.service carries
-# ConditionKernelCommandLine=lumos.ramprobe=1, so this script only runs when
-# the smoke test asks for it. It waits for the desktop to settle, then prints
-# one line the CI assertion greps for:
+# ConditionKernelCommandLine=lumos.ramprobe=1, so this runs only when the
+# smoke test asks for it. It waits for the desktop to settle, then prints one
+# line the CI assertion greps for:
 #
 #   IDLE_RAM_MB=<used> (used of <total> MB total, <available> MB available)
 #
@@ -14,17 +14,11 @@
 set -eu
 
 # Let the desktop and its first-boot services settle before measuring.
-sleep 15
+sleep 30
 
 memtotal_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
 memavail_kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
 used_kb=$((memtotal_kb - memavail_kb))
-used_mb=$((used_kb / 1024))
-avail_mb=$((memavail_kb / 1024))
-total_mb=$((memtotal_kb / 1024))
 
-echo "IDLE_RAM_MB=${used_mb} (used of ${total_mb} MB total, ${avail_mb} MB available)"
-echo "--- free -m ---"
+echo "IDLE_RAM_MB=$((used_kb / 1024)) (used of $((memtotal_kb / 1024)) MB total, $((memavail_kb / 1024)) MB available)"
 free -m 2>/dev/null || true
-echo "--- top memory consumers ---"
-ps -eo rss,comm --sort=-rss 2>/dev/null | head -n 12 || true

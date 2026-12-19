@@ -6,13 +6,11 @@ Documentation=https://github.com/omarjson/LumOS
 # boot it does nothing, so it never adds RAM load or boot noise.
 ConditionKernelCommandLine=lumos.ramprobe=1
 After=graphical.target
-Wants=graphical.target
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
 TimeoutStartSec=120
-ExecStart=/usr/local/lib/lumos/lumos-idle-ram-report
+ExecStart=/usr/local/lib/lumos/lumos-idle-ram
 StandardOutput=journal+console
 StandardError=journal+console
 
