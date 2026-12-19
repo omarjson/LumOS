@@ -174,9 +174,9 @@ Radio. Both are JSON and cost a few kilobytes.
 
 ## Screenshots
 
-Every build runs the Setup Wizard for real in QEMU, drives all ten screens,
-captures each one at 1024x600 and reboots the guest to prove setup resumes on the
-right screen. These are from that run, not a mockup:
+Every build runs the Setup Wizard for real in a 2 GB QEMU guest, drives all ten
+screens, captures each one at 1024x600 and reboots the guest to prove setup
+resumes on the right screen. These are from that run, not a mockup:
 
 | | |
 | --- | --- |
@@ -190,10 +190,16 @@ The rest, including the summary screen and the dark pass, are in
 [`docs/screenshots/`](docs/screenshots) and in the **lumos-wizard-selftest**
 artifact of every [Actions run](../../actions/workflows/build-lumos.yml).
 
-The same guest run opens the Control Center on the image's own GTK theme and
-captures its four tabs as `control-center-*.png`, so the layout is checked at
-1024x600 against the real Xubuntu theme and not only against a developer's
-scratch build.
+The same guest run opens the Control Center on the image's own GTK theme (Yaru on
+the current Xubuntu image) and captures its four tabs at 1024x600:
+
+| | |
+| --- | --- |
+| ![Control Center status](docs/screenshots/control-center-0-status.png) | ![Control Center autopilot](docs/screenshots/control-center-1-autopilot.png) |
+| ![Control Center headless](docs/screenshots/control-center-2-headless.png) | ![Control Center learn](docs/screenshots/control-center-3-learn.png) |
+
+The layout is checked on the real theme and on 2 GB of RAM, where `lumos-zram`
+adds compressed swap (`LUMOS_ZRAM=ok` in the guest log).
 
 ## Requirements
 
