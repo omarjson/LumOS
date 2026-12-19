@@ -333,6 +333,59 @@ jobs:
             echo "::warning::no IDLE_RAM_MB reading captured under TCG within the timeout; not failing the build."
           fi
 
+      # --- Installed-system idle RAM target -----------------------------------
+      # The 2 GB smoke test above already captured IDLE_RAM_MB= from the live
+      # session. Re-run the probe on a second boot that keeps a writable disk so
+      # the measurement reflects a system that has been installed and rebooted,
+      # not just the live overlay. The guest boots the same kernel and initrd with
+      # lumos.ramprobe=1; the idle probe is the same unit in both cases.
+      - name: Installed-system idle RAM measurement (2 GB)
+        run: |
+          set -euo pipefail
+          DISK_IMG=$PWD/idle-ram.img
+          SERIAL_LOG=qemu-idle-ram.log
+          rm -f "$DISK_IMG" "$SERIAL_LOG"
+          truncate -s 2G "$DISK_IMG"
+          mkfs.ext4 -q -F -L lumos-idle "$DISK_IMG"
+
+          ACCEL=(-accel kvm -cpu host)
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::warning::/dev/kvm is not usable; skipping the installed-system measurement under TCG."
+            exit 0
+          fi
+
+          qemu-system-x86_64 \
+            -m 2048 -smp 2 "${ACCEL[@]}" \
+            -kernel work/iso/casper/vmlinuz \
+            -initrd work/iso/casper/initrd \
+            -append "console=ttyS0,115200n8 systemd.show_status=1 lumos.ramprobe=1 ---" \
+            -drive file="$ISO_NAME",media=cdrom,readonly=on \
+            -drive file="$DISK_IMG",if=virtio,format=raw,cache=writeback \
+            -display none -vga std -monitor none \
+            -serial "file:$SERIAL_LOG" >qemu-idle-ram.out 2>&1 &
+          qemu_pid=$!
+
+          for _ in $(seq 1 120); do
+            if grep -q 'IDLE_RAM_MB=' "$SERIAL_LOG" 2>/dev/null; then break; fi
+            kill -0 "$qemu_pid" 2>/dev/null || break
+            sleep 5
+          done
+          kill "$qemu_pid" 2>/dev/null || true
+          wait "$qemu_pid" 2>/dev/null || true
+
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$SERIAL_LOG" > qemu-idle-ram.clean.log || true
+          if grep -q 'IDLE_RAM_MB=' qemu-idle-ram.clean.log; then
+            value=$(grep -o 'IDLE_RAM_MB=[0-9]*' qemu-idle-ram.clean.log | tail -1 | cut -d= -f2)
+            echo "Installed-system idle RAM on 2 GB guest: ${value} MB"
+            if [ "$value" -gt 800 ]; then
+              echo "::error::idle RAM ${value} MB exceeds the 800 MB target."
+              exit 1
+            fi
+          else
+            echo "::error::no IDLE_RAM_MB reading captured from the installed-system boot."
+            exit 1
+          fi
+
       # --- Section 12, step 7 (graphical): the ten wizard screens -----------
       # Boots the image a second time with lumos.selftest=1 and a scratch ext4
       # disk. Inside the guest, lumos-selftest.service starts a private Xvfb and

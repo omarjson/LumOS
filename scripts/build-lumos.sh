@@ -762,19 +762,25 @@ fi
 # -------------------------------------------------------- idle RAM trimming --
 # Phase 1: services that are useful on a full desktop but cost RAM on a 2 GB
 # machine. They stay installed (so a user can enable them) and are masked by
-# default; nothing a shipped feature needs depends on them.
-for svc in cups-browsed avahi-daemon bluetooth ModemManager snapd; do
+# default. bluetooth, avahi-daemon and snapd stay enabled by default: they
+# back features users expect (wireless devices, printer discovery, snap apps
+# such as the default Firefox), so masking them would break more than it saves.
+# cups-browsed and ModemManager are masked: they are rarely needed on a 2 GB
+# desktop and cost RAM while idle.
+for svc in cups-browsed ModemManager; do
   if [ -f "$ROOTFS/etc/systemd/system/$svc.service" ] || \
      [ -f "$ROOTFS/lib/systemd/system/$svc.service" ] || \
      [ -f "$ROOTFS/usr/lib/systemd/system/$svc.service" ]; then
     chroot "$ROOTFS" systemctl --root=/ disable "$svc.service" >>"$LOG_FILE" 2>&1 || true
-    chroot "$ROOTFS" systemctl --root=/ mask "$svc.service" >>"$LOG_FILE" 2>&1 || true
+    if ! chroot "$ROOTFS" systemctl --root=/ mask "$svc.service" >>"$LOG_FILE" 2>&1; then
+      die "could not mask $svc.service: idle RAM trim failed"
+    fi
     log "IDLE_TRIM=masked $svc"
   else
     log "IDLE_TRIM=absent $svc"
   fi
 done
-log "IDLE_TRIM_DONE=masked cups-browsed avahi-daemon bluetooth ModemManager snapd"
+log "IDLE_TRIM_DONE=masked cups-browsed ModemManager"
 
 # ------------------------------------------------------------------- cleanup --
 # Slim the image: this is the difference between a remaster and the smallest
