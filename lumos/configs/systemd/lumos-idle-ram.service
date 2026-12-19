@@ -1,0 +1,20 @@
+[Unit]
+Description=LumOS idle RAM probe (CI builds only)
+Documentation=https://github.com/omarjson/LumOS
+# Inert in production: this unit only runs when the kernel command line asks for
+# it (lumos.ramprobe=1), which the 2 GB QEMU smoke test passes. On a normal
+# boot it does nothing, so it never adds RAM load or boot noise.
+ConditionKernelCommandLine=lumos.ramprobe=1
+After=graphical.target
+Wants=graphical.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=120
+ExecStart=/usr/local/lib/lumos/lumos-idle-ram-report
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=graphical.target

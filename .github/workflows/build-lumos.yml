@@ -237,7 +237,7 @@ jobs:
               -m 2048 -smp 2 "${ACCEL[@]}" \
               -kernel work/iso/casper/vmlinuz \
               -initrd work/iso/casper/initrd \
-              -append "console=ttyS0,115200n8 systemd.show_status=1 ---" \
+              -append "console=ttyS0,115200n8 systemd.show_status=1 lumos.ramprobe=1 ---" \
               -drive file="$ISO_NAME",media=cdrom,readonly=on \
               -display none -vga std \
               -serial "file:$SERIAL_LOG" \
@@ -277,6 +277,16 @@ jobs:
           else
             echo "::error::the setup wizard is not enabled in the image (Section 11 requires it)."
             exit 1
+          fi
+
+          # Real idle RAM on the 2 GB guest (probe runs only with lumos.ramprobe=1).
+          if grep -q 'IDLE_RAM_MB=' "$SERIAL_CLEAN"; then
+            echo "PASS: idle RAM measured on 2 GB guest: $(grep -o 'IDLE_RAM_MB=[^ ]*' "$SERIAL_CLEAN" | tail -n 1)"
+          elif grep -q 'KVM_AVAILABLE' .kvm-state; then
+            echo "::error::2 GB guest reached graphical.target but no IDLE_RAM_MB reading was captured."
+            exit 1
+          else
+            echo "::warning::no IDLE_RAM_MB reading captured under TCG within the timeout; not failing the build."
           fi
 
       # --- Section 12, step 7 (graphical): the ten wizard screens -----------

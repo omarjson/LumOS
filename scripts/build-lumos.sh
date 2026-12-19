@@ -345,7 +345,9 @@ for required in \
   opt/lumos/system/lumos-autopilot \
   opt/lumos/system/lumos-learning-hook \
   opt/lumos/system/lumos-zram \
+  opt/lumos/system/lumos-idle-ram-report \
   opt/lumos/configs/systemd/lumos-zram.service \
+  opt/lumos/configs/systemd/lumos-idle-ram.service \
   opt/lumos/configs/systemd/lumos-headless.service \
   opt/lumos/configs/systemd/lumos-autopilot.service \
   opt/lumos/configs/systemd/lumos-autopilot.timer \
@@ -387,6 +389,10 @@ install -m 0755 "$ROOTFS/opt/lumos/system/lumos-learning-hook" \
   "$ROOTFS/usr/local/lib/lumos/lumos-learning-hook"
 # Compressed RAM swap: what lets a 2 GB machine keep the desktop and the agent
 # open. The script is a no-op when the kernel has no zram module.
+# Idle RAM probe: inert in production (gated by lumos.ramprobe=1 on the kernel
+# command line); the 2 GB QEMU smoke test enables it to capture a real figure.
+install -m 0755 "$ROOTFS/opt/lumos/system/lumos-idle-ram-report" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-idle-ram-report"
 install -m 0755 "$ROOTFS/opt/lumos/system/lumos-zram" \
   "$ROOTFS/usr/local/lib/lumos/lumos-zram"
 install -m 0755 "$ROOTFS/opt/lumos/control-center/lumos-control-center.py" \
@@ -471,6 +477,14 @@ chroot "$ROOTFS" systemctl --root=/ enable lumos-zram.service >>"$LOG_FILE" 2>&1
 [ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/lumos-zram.service" ] \
   || die "lumos-zram.service is not linked into multi-user.target"
 log "LUMOS_ZRAM=enabled"
+# Idle RAM probe: inert unless lumos.ramprobe=1 is on the kernel command line.
+install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-idle-ram.service" \
+  "$ROOTFS/etc/systemd/system/lumos-idle-ram.service"
+chroot "$ROOTFS" systemctl --root=/ enable lumos-idle-ram.service >>"$LOG_FILE" 2>&1 \
+  || die "could not enable lumos-idle-ram.service"
+[ -L "$ROOTFS/etc/systemd/system/graphical.target.wants/lumos-idle-ram.service" ] \
+  || die "lumos-idle-ram.service is not linked into graphical.target"
+log "IDLE_RAM_PROBE=enabled"
 # Headless is enabled but inert until lumos-mode headless creates
 # /etc/lumos/headless. The autopilot timer is live: it is the update/learning
 # schedule the Control Center switches on or off.
