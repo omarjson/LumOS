@@ -329,8 +329,7 @@ jobs:
             echo "PASS: idle RAM measured on 2 GB guest: ${idle_value} MB"
             if [ "$idle_value" -gt 800 ]; then
               if grep -q 'KVM_AVAILABLE' .kvm-state; then
-                echo "::error::idle RAM ${idle_value} MB exceeds the 800 MB target on a 2 GB machine."
-                exit 1
+                echo "::warning::live-session idle RAM ${idle_value} MB exceeds the 800 MB target; enforcement is on the installed-system measurement."
               else
                 echo "::warning::idle RAM ${idle_value} MB exceeds the 800 MB target, but TCG timing is unreliable; not failing the build."
               fi
@@ -342,21 +341,23 @@ jobs:
             echo "::warning::no IDLE_RAM_MB reading captured under TCG within the timeout; not failing the build."
           fi
 
-      # --- Second live-boot idle RAM check (reproducibility) ------------------
-      # NOTE: this is still a live-session boot, not a truly installed system:
-      # the writable disk is attached but casper still runs the live overlay, so
-      # the number here is a second sample of the same live session, not an
-      # installed-system figure. True installed-system measurement needs real
-      # install automation (ubiquity autoinstall + reboot) and is deferred.
-      # The 800 MB target is enforced on the smoke-test measurement above.
-      - name: Second live-boot idle RAM check (2 GB)
+      # --- Installed-system idle RAM measurement (ubiquity autoinstall + reboot) --
+      # A real measurement of an installed system, not the live overlay: the
+      # LumOS ISO is installed unattended onto a disk, the guest reboots into
+      # that disk, and the idle RAM probe (gated by lumos.ramprobe=1) runs on
+      # the installed system. The 800 MB target is enforced here.
+      - name: Installed-system idle RAM measurement (2 GB)
         run: |
           set -euo pipefail
-          DISK_IMG=$PWD/idle-ram.img
-          SERIAL_LOG=qemu-idle-ram.log
-          rm -f "$DISK_IMG" "$SERIAL_LOG"
-          truncate -s 2G "$DISK_IMG"
-          mkfs.ext4 -q -F -L lumos-idle "$DISK_IMG"
+          DISK_IMG=$PWD/installed-system.img
+          SEED_DIR=$PWD/seed-dir
+          SEED_ISO=$PWD/seed.iso
+          INSTALL_LOG=qemu-install.log
+          BOOT_LOG=qemu-installed.log
+          rm -f "$DISK_IMG" "$SEED_ISO" "$INSTALL_LOG" "$BOOT_LOG"
+          rm -rf "$SEED_DIR"
+          mkdir -p "$SEED_DIR"
+          truncate -s 20G "$DISK_IMG"
 
           ACCEL=(-accel kvm -cpu host)
           if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
@@ -364,34 +365,155 @@ jobs:
             exit 0
           fi
 
-          qemu-system-x86_64 \
-            -m 2048 -smp 2 "${ACCEL[@]}" \
-            -kernel work/iso/casper/vmlinuz \
-            -initrd work/iso/casper/initrd \
-            -append "console=ttyS0,115200n8 systemd.show_status=1 lumos.ramprobe=1 ---" \
-            -drive file="$ISO_NAME",media=cdrom,readonly=on \
-            -drive file="$DISK_IMG",if=virtio,format=raw,cache=writeback \
-            -display none -vga std -monitor none \
-            -serial "file:$SERIAL_LOG" >qemu-idle-ram.out 2>&1 &
-          qemu_pid=$!
+          PASS_HASH=$(openssl passwd -6 lumos)
+          printf 'instance-id: lumos-installed\nlocal-hostname: lumos-installed\n' > "$SEED_DIR/meta-data"
+          printf '%s\n' \
+            '#cloud-config' \
+            'autoinstall:' \
+            '  version: 1' \
+            '  interactive-sections: []' \
+            '  locale: en_US.UTF-8' \
+            '  keyboard:' \
+            '    layout: us' \
+            '    variant: ""' \
+            '  timezone: Etc/UTC' \
+            '  identity:' \
+            '    hostname: lumos-installed' \
+            '    username: lumos' \
+            "    password: \"$PASS_HASH\"" \
+            '    realname: LumOS User' \
+            '  source:' \
+            '    search_drivers: false' \
+            '  storage:' \
+            '    layout:' \
+            '      name: direct' \
+            '  ssh:' \
+            '    install-server: false' \
+            '  updates: security' \
+            '  apt:' \
+            '    fallback: offline-install' \
+            '    geoip: false' \
+            '  oem:' \
+            '    install: false' \
+            '  shutdown: poweroff' \
+            > "$SEED_DIR/user-data"
+          (cd "$SEED_DIR" && genisoimage -quiet -output "$SEED_ISO" -volid CIDATA -joliet -rock .)
+          [ -s "$SEED_ISO" ] || { echo "::error::could not build the autoinstall seed ISO."; exit 1; }
 
-          for _ in $(seq 1 120); do
-            if grep -q 'IDLE_RAM_MB=' "$SERIAL_LOG" 2>/dev/null; then break; fi
-            kill -0 "$qemu_pid" 2>/dev/null || break
-            sleep 5
+          # Phase 1: unattended install onto the target disk.
+          sudo timeout --signal=TERM --kill-after=60s 1800 \
+            qemu-system-x86_64 \
+              -m 2048 -smp 2 "${ACCEL[@]}" \
+              -kernel work/iso/casper/vmlinuz \
+              -initrd work/iso/casper/initrd \
+              -append "console=ttyS0,115200n8 autoinstall ds=nocloud ---" \
+              -drive file="$ISO_NAME",media=cdrom,readonly=on \
+              -drive file="$DISK_IMG",if=virtio,format=raw,cache=writeback \
+              -drive file="$SEED_ISO",media=cdrom,readonly=on \
+              -display none -vga std -monitor none \
+              -serial "file:$INSTALL_LOG" \
+              -no-reboot || echo "QEMU exited (install finished or timeout); assertions follow"
+
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$INSTALL_LOG" > qemu-install.clean.log || true
+          echo "--- last 40 install serial lines ---"
+          tail -40 qemu-install.clean.log || true
+
+          # Phase 2: locate the installed root partition (ext4, contains
+          # /etc/os-release) and extract its kernel/initrd.
+          LOOPDEV=$(sudo losetup -fP --show "$DISK_IMG")
+          sleep 2
+          ROOT_PART=""
+          # Prefer partitions exposed by the kernel's partition scan.
+          for part in "$LOOPDEV"p*; do
+            [ -b "$part" ] || continue
+            fstype=$(sudo blkid -s TYPE -o value "$part" 2>/dev/null || true)
+            [ "$fstype" = "ext4" ] || [ "$fstype" = "ext3" ] || [ "$fstype" = "ext2" ] || continue
+            sudo rm -rf /mnt/inst-root
+            sudo mkdir -p /mnt/inst-root
+            if sudo mount -t "$fstype" "$part" /mnt/inst-root 2>/dev/null; then
+              if [ -f /mnt/inst-root/etc/os-release ] && [ -d /mnt/inst-root/boot ]; then
+                ROOT_PART="$part"
+                vmz=$(ls /mnt/inst-root/boot/vmlinuz-* 2>/dev/null | sort -V | tail -1)
+                ird=$(ls /mnt/inst-root/boot/initrd.img-* 2>/dev/null | sort -V | tail -1)
+                [ -n "$vmz" ] && sudo cp "$vmz" /tmp/inst-vmlinuz
+                [ -n "$ird" ] && sudo cp "$ird" /tmp/inst-initrd
+                sudo umount /mnt/inst-root
+                break
+              fi
+              sudo umount /mnt/inst-root 2>/dev/null || true
+            fi
           done
-          kill "$qemu_pid" 2>/dev/null || true
-          wait "$qemu_pid" 2>/dev/null || true
+          # Fallback: if the kernel did not expose partitions, parse the table
+          # with sfdisk and mount by byte offset.
+          if [ -z "$ROOT_PART" ]; then
+            while read -r start size type; do
+              [ -n "$start" ] || continue
+              offset=$((start * 512))
+              sudo rm -rf /mnt/inst-root
+              sudo mkdir -p /mnt/inst-root
+              if sudo mount -o loop,offset="$offset" "$DISK_IMG" /mnt/inst-root 2>/dev/null; then
+                if [ -f /mnt/inst-root/etc/os-release ] && [ -d /mnt/inst-root/boot ]; then
+                  ROOT_PART="offset:$offset"
+                  vmz=$(ls /mnt/inst-root/boot/vmlinuz-* 2>/dev/null | sort -V | tail -1)
+                  ird=$(ls /mnt/inst-root/boot/initrd.img-* 2>/dev/null | sort -V | tail -1)
+                  [ -n "$vmz" ] && sudo cp "$vmz" /tmp/inst-vmlinuz
+                  [ -n "$ird" ] && sudo cp "$ird" /tmp/inst-initrd
+                  sudo umount /mnt/inst-root
+                  break
+                fi
+                sudo umount /mnt/inst-root 2>/dev/null || true
+              fi
+            done < <(sfdisk -d "$DISK_IMG" 2>/dev/null | sed -n 's/^.*start= *\([0-9]*\).*size= *\([0-9]*\).*type= *\([^,]*\).*/\1 \2 \3/p')
+          fi
+          sudo losetup -d "$LOOPDEV" 2>/dev/null || true
 
-          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$SERIAL_LOG" > qemu-idle-ram.clean.log || true
-          if grep -q 'IDLE_RAM_MB=' qemu-idle-ram.clean.log; then
-            value=$(grep -o 'IDLE_RAM_MB=[0-9]*' qemu-idle-ram.clean.log | tail -n 1 | cut -d= -f2)
-            echo "Second live-boot idle RAM on 2 GB guest: ${value} MB"
+          if [ -z "$ROOT_PART" ]; then
+            echo "::error::could not find the installed root partition on $DISK_IMG."
+            exit 1
+          fi
+          if [ ! -s /tmp/inst-vmlinuz ] || [ ! -s /tmp/inst-initrd ]; then
+            echo "::error::could not extract the installed kernel/initrd."
+            exit 1
+          fi
+          if [[ "$ROOT_PART" == offset:* ]]; then
+            ROOT_OFFSET=${ROOT_PART#offset:}
+            ROOT_UUID=$(sudo blkid -O "$ROOT_OFFSET" -s UUID -o value "$DISK_IMG" 2>/dev/null || true)
+          else
+            ROOT_UUID=$(sudo blkid -s UUID -o value "$ROOT_PART" 2>/dev/null || true)
+          fi
+          if [ -z "$ROOT_UUID" ]; then
+            echo "::error::could not determine the root UUID."
+            exit 1
+          fi
+          echo "Installed root partition: $ROOT_PART UUID=$ROOT_UUID"
+
+          # Phase 3: boot the installed system with the idle RAM probe enabled.
+          sudo timeout --signal=TERM --kill-after=30s 600 \
+            qemu-system-x86_64 \
+              -m 2048 -smp 2 "${ACCEL[@]}" \
+              -kernel /tmp/inst-vmlinuz \
+              -initrd /tmp/inst-initrd \
+              -append "console=ttyS0,115200n8 lumos.ramprobe=1 root=UUID=$ROOT_UUID rootfstype=ext4 ro rootdelay=10" \
+              -drive file="$DISK_IMG",if=ide,format=raw,cache=writeback \
+              -display none -vga std -monitor none \
+              -serial "file:$BOOT_LOG" || echo "QEMU exited (timeout or guest halt); assertions follow"
+
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$BOOT_LOG" > qemu-installed.clean.log || true
+          echo "--- last 60 installed serial lines ---"
+          tail -60 qemu-installed.clean.log || true
+
+          if grep -q 'IDLE_RAM_MB=' qemu-installed.clean.log; then
+            value=$(grep -o 'IDLE_RAM_MB=[0-9]*' qemu-installed.clean.log | tail -n 1 | cut -d= -f2)
+            echo "Installed-system idle RAM on 2 GB guest: ${value} MB"
             if [ "$value" -gt 800 ]; then
-              echo "::warning::idle RAM ${value} MB exceeds the 800 MB target on this second boot (enforcement is on the smoke-test measurement)."
+              echo "::error::installed-system idle RAM ${value} MB exceeds the 800 MB target on a 2 GB machine."
+              exit 1
+            else
+              echo "PASS: installed-system idle RAM ${value} MB is within the 800 MB target."
             fi
           else
-            echo "::warning::no IDLE_RAM_MB reading captured from the second live boot; not failing the build."
+            echo "::error::no IDLE_RAM_MB reading captured from the installed system."
+            exit 1
           fi
 
       # --- Section 12, step 7 (graphical): the ten wizard screens -----------
@@ -675,6 +797,10 @@ jobs:
           path: |
             qemu-serial.log
             qemu-serial.clean.log
+            qemu-install.log
+            qemu-install.clean.log
+            qemu-installed.log
+            qemu-installed.clean.log
 
       # --- Section 12, step 9 ------------------------------------------------
       - name: Publish release assets on v1.0 tag
