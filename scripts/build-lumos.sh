@@ -430,8 +430,8 @@ cp -a "$ROOTFS/opt/lumos/wallpapers/." "$ROOTFS/usr/share/backgrounds/lumos/"
 log "LUMOS_WALLPAPERS=$wallpaper_count"
 
 skill_count="$(find "$ROOTFS/opt/lumos/skills/lumos" -name SKILL.md | wc -l)"
-[ "$skill_count" -ge 35 ] \
-  || die "lumos/skills/lumos has $skill_count skills, expected all 35 Section 8 modules"
+[ "$skill_count" -ge 36 ] \
+  || die "lumos/skills/lumos has $skill_count skills, expected all 36 Section 8 modules"
 log "LUMOS_SKILLS=$skill_count"
 # Default RAM set: every skill in the manifest has a SKILL.md, and only skills
 # that own no process are on by default. A process-owning skill added as a
@@ -441,8 +441,8 @@ chroot "$ROOTFS" python3 - <<'PY' >>"$LOG_FILE" 2>&1 \
 import json, os, re
 root = "/opt/lumos"
 skills = json.load(open(os.path.join(root, "configs", "skills.json"), encoding="utf-8"))
-assert len(skills) == 35, len(skills)
-assert len({item["id"] for item in skills}) == 35
+assert len(skills) == 36, len(skills)
+assert len({item["id"] for item in skills}) == 36
 for item in skills:
     doc = open(os.path.join(root, "skills", "lumos", item["id"], "SKILL.md"), encoding="utf-8").read()
     owns = re.search(r"^  owns_process:\s*(yes|no)\s*$", doc, re.M).group(1) == "yes"

@@ -167,14 +167,14 @@ jobs:
                         CONTROL_CENTER=ok LUMOS_DATA=ok LEARNING_HOOK=ok \
                         MODE_STATUS=ok AUTOPILOT_STATUS=ok \
                         LUMOS_WIZARD_SCRIPT=ok LUMOS_INSTALLER=ok \
-                        LUMOS_SKILLS=35 LUMOS_WALLPAPERS=6 \
+                        LUMOS_SKILLS=36 LUMOS_WALLPAPERS=6 \
                         WIZARD_SELFTEST_UNIT=enabled; do
             if ! grep -q "$marker" BUILD-LOG.txt 2>/dev/null; then
               echo "::error::$marker is missing from BUILD-LOG.txt: the lumos/ layer did not reach the image."
               exit 1
             fi
           done
-          echo "LumOS layer present: wizard, network installer, zram swap, headless mode, autopilot, learning hook, Control Center, 35 skills, 6 wallpapers."
+          echo "LumOS layer present: wizard, network installer, zram swap, headless mode, autopilot, learning hook, Control Center, 36 skills, 6 wallpapers."
           grep '^COMPRESSION=' BUILD-LOG.txt || true
           grep '^SQUASHFS_BYTES=' BUILD-LOG.txt || true
 

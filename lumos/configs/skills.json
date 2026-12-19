@@ -278,5 +278,13 @@
     "default": false,
     "ram_mb": 50,
     "summary": "Local and internet radio with VLC, a small station list, a sleep timer and one favourite per Learner."
+  },
+  {
+    "id": "deskdive",
+    "name": "DeskDive",
+    "number": 36,
+    "default": false,
+    "ram_mb": 20,
+    "summary": "Desktop control agent: capture the screen, move the cursor, click and type, with Buddy explaining what it did. Extends Capture."
   }
 ]
