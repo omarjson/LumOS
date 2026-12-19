@@ -43,7 +43,7 @@ shipping empty placeholders.
 | `scripts/test-learning-queue.sh` | host test: learn pass, hook registration, one-shot delivery of the queue | n/a, CI only |
 | `lumos/configs/polkit/org.lumos.provision.policy` | lets the wizard create accounts through pkexec | `/usr/share/polkit-1/actions/` |
 | `lumos/skills/lumos/*/SKILL.md` | 35 Hermes skills, one per Section 8 module | `/opt/lumos/skills/lumos/`, then each user's `~/.hermes/skills/lumos/` |
-| `lumos/configs/skills.json` | the toggle list and RAM estimates the wizard shows | `/opt/lumos/configs/` |
+| `lumos/configs/skills.json` | the toggle list, defaults and RAM estimates the wizard shows (process-owning skills default to off) | `/opt/lumos/configs/` |
 | `lumos/wallpapers/*.jpg` | six abstract wallpapers, three dark and three light | `/usr/share/backgrounds/lumos/` |
 | `lumos/configs/{gtk,xfconf,plank}/` | plain UI stylesheet, default Xfce backdrop, transparent dock | `/usr/share/lumos/gtk/`, `/etc/xdg/xfce4/`, copied into the user's home by the wizard |
 
@@ -306,7 +306,7 @@ The image ships both, enabled safely:
 | Piece | Enabled at build | Inert until |
 | --- | --- | --- |
 | `lumos-headless.service` | yes (multi-user.target) | `/etc/lumos/headless` exists, which only `lumos-mode headless` creates |
-| `lumos-autopilot.timer` | yes (timers.target) | never - it is the update/learning schedule; switches live in `/etc/lumos/autopilot.conf` |
+| `lumos-autopilot.timer` | yes (timers.target) | never - it is the update/learning schedule; switches live in `/etc/lumos/autopilot.conf`; it has no resident process, only a transient run at 03:30 |
 | `sshd` | installed, **not** enabled | `lumos-mode headless` enables it |
 
 `lumos-mode, lumos-headless` and `lumos-autopilot` are installed into

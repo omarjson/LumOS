@@ -129,7 +129,7 @@ Playful modules (Section 7 references Garden, Dreams, Arcade and Radio but never
 34. Arcade: the Code Battle board plus small offline classics (chess, solitaire, a typing drill) in one window. Local only, no ads, no accounts, no reward economy. Code Battle rules live in Section 9.
 35. Radio: local and internet radio player (VLC backend) with a small station list, a sleep timer and one favourite station per Learner. Works offline for local files.
 
-These four are default OFF on 3 GB RAM and are hidden entirely when Playful Mode is Off. Turning Playful Mode Off removes them from the dock, menu and launcher; it must not uninstall them.
+These four are default OFF on low-RAM computers and are hidden entirely when Playful Mode is Off. Turning Playful Mode Off removes them from the dock, menu and launcher; it must not uninstall them.
 
 ## 9. PLAYGROUND + CODE BATTLE
 
@@ -167,7 +167,7 @@ Screen 4 - Gateway: Title: Connect Buddy to your phone. Explain gateway runs on 
 
 Screen 5 - Models: Title: Pick your brain. Show two cards: Local (Qwen 3.5 0.8B, default, offline, private, fast) and Cloud (Nous Portal / OpenRouter / OpenAI, smarter, needs internet). Local picker: dropdown Qwen 3.5 0.8B (default selected, ~533 MB Q4_K_M), Qwen 3.5 2B, Qwen 3.5 4B, Custom path. These are the real Qwen3.5 small sizes; do not offer 0.6B or 1.7B. Cloud picker: provider dropdown, API key field (masked), Test Connection button. Mode picker: Prefer Local / Prefer Cloud / Auto (Auto default). Button Next. If no internet, force Local, show note.
 
-Screen 6 - Skills: List all v1 Skills from Section 8, with toggle On/Off. Default ON: Buddy, Brief, Tasks, Butler, Split Learn, Offline Wiki, Translator, Eye Care, Accessibility, Backup, Vault, Repair, Power, Store. Default OFF for low RAM: Garden, Dreams, Arcade, Radio (Playful modules 32-35 in Section 8). Show RAM estimate: If you turn on X Skills, estimated idle RAM Y MB. Count only modules that run a process, assume the local model is unloaded at idle, and label the figure as an estimate. Button: Use Recommended (default). Button Next.
+Screen 6 - Skills: List all v1 Skills from Section 8, with toggle On/Off. Default ON: the prompt-only skills that own no process (Split Learn, Offline Wiki, Exam Mode, Auto-Education, Translator, Eye Care, Accessibility, File Tools, Notes, Adobe Alternatives, Dev, DNS, Tailscale, Share, Backup, Vault). Default OFF / opt-in: every skill that runs a process of its own (Buddy, Brief, Tasks, Butler, Capture, Voice Notes, Phone as Webcam, Gallery, Media, Phone Connection, Cast, Repair, Power, Fan Controls, Store) and for low RAM Garden, Dreams, Arcade, Radio (Playful modules 32-35 in Section 8). All 35 skills stay listed and can be switched on. Show RAM estimate: If you turn on X Skills, estimated idle RAM Y MB. Count only modules that run a process, assume the local model is unloaded at idle, and label the figure as an estimate. Button: Use Recommended (default). Button Next.
 
 Screen 7 - Playful + Appearance: Playful Mode toggle On/Off, explain Garden, Dreams, Arcade, Radio. Wallpaper picker: show 6 wallpapers, 3 dark, 3 light, pick one. Theme: Light / Dark / Auto. Button Next.
 

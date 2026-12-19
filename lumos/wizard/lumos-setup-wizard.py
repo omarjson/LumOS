@@ -252,10 +252,10 @@ def load_skill_manifest():
     except (OSError, ValueError) as exc:
         log("! could not read %s (%s); using built-in defaults" % (SKILL_MANIFEST, exc))
         return [
-            {"id": "buddy", "name": "Buddy", "default": True, "ram_mb": 60},
-            {"id": "brief", "name": "Brief", "default": True, "ram_mb": 40},
-            {"id": "tasks", "name": "Tasks", "default": True, "ram_mb": 20},
-            {"id": "butler", "name": "Butler", "default": True, "ram_mb": 40},
+            {"id": "buddy", "name": "Buddy", "default": False, "ram_mb": 60},
+            {"id": "brief", "name": "Brief", "default": False, "ram_mb": 40},
+            {"id": "tasks", "name": "Tasks", "default": False, "ram_mb": 20},
+            {"id": "butler", "name": "Butler", "default": False, "ram_mb": 40},
             {"id": "garden", "name": "Garden", "default": False, "ram_mb": 0},
             {"id": "dreams", "name": "Dreams", "default": False, "ram_mb": 90},
             {"id": "arcade", "name": "Arcade", "default": False, "ram_mb": 60},
@@ -1446,9 +1446,9 @@ class Wizard(Gtk.Window):
     def screen_6(self):
         page = self.page(
             "Skills",
-            "Every LumOS feature is a Hermes Skill. Turning one off hides it and "
-            "shrinks the prompt; memory only frees up for skills that run a "
-            "process of their own.",
+            "Every LumOS feature is a Hermes Skill. Skills that run a process "
+            "of their own start off to save RAM. Turn on the ones you need; all "
+            "35 stay available.",
         )
         self.skill_widgets = {}
         grid = Gtk.Grid()

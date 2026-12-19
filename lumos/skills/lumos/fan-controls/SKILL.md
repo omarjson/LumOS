@@ -4,7 +4,7 @@ description: Fan profiles (manual/auto) for laptops that expose a fan interface.
 license: MIT
 metadata:
   lumos_module: 30
-  default: on
+  default: off
   owns_process: yes
 ---
 
@@ -25,7 +25,7 @@ Fan profiles (manual/auto) for laptops that expose a fan interface.
 
 ## Toggle behaviour
 
-Recommended on for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
+Recommended off for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
 its surface; it is never uninstalled. It owns a process, so turning it off also frees roughly 10 MB.
 
 ## Guardian

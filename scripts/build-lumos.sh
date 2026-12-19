@@ -427,6 +427,25 @@ skill_count="$(find "$ROOTFS/opt/lumos/skills/lumos" -name SKILL.md | wc -l)"
 [ "$skill_count" -ge 35 ] \
   || die "lumos/skills/lumos has $skill_count skills, expected all 35 Section 8 modules"
 log "LUMOS_SKILLS=$skill_count"
+# Default RAM set: every skill in the manifest has a SKILL.md, and only skills
+# that own no process are on by default. A process-owning skill added as a
+# default would raise idle RAM on a 2 GB machine without anyone noticing.
+chroot "$ROOTFS" python3 - <<'PY' >>"$LOG_FILE" 2>&1 \
+  || die "skills.json defaults do not match the skills: a process-owning skill is on by default or a manifest skill is missing"
+import json, os, re
+root = "/opt/lumos"
+skills = json.load(open(os.path.join(root, "configs", "skills.json"), encoding="utf-8"))
+assert len(skills) == 35, len(skills)
+assert len({item["id"] for item in skills}) == 35
+for item in skills:
+    doc = open(os.path.join(root, "skills", "lumos", item["id"], "SKILL.md"), encoding="utf-8").read()
+    owns = re.search(r"^  owns_process:\s*(yes|no)\s*$", doc, re.M).group(1) == "yes"
+    assert not (item["default"] and owns), item["id"]
+    assert not (item["default"] and item["ram_mb"]), item["id"]
+print("SKILL_DEFAULTS=ok skills=%d default_on=%d default_idle_mb=%d" % (
+    len(skills), sum(1 for item in skills if item["default"]),
+    sum(item["ram_mb"] for item in skills if item["default"])))
+PY
 
 # Wizard autostart. The layer owns the unit and the XDG entry; the build only
 # installs and enables them, so the QEMU test can assert on the enabled unit

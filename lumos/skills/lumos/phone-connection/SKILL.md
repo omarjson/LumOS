@@ -4,7 +4,7 @@ description: Android and iPhone link: notifications on the laptop, gallery sync,
 license: MIT
 metadata:
   lumos_module: 23
-  default: on
+  default: off
   owns_process: yes
 ---
 
@@ -22,7 +22,7 @@ Android and iPhone link: notifications on the laptop, gallery sync, file transfe
 
 ## Toggle behaviour
 
-Recommended on for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
+Recommended off for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
 its surface; it is never uninstalled. It owns a process, so turning it off also frees roughly 30 MB.
 
 ## Guardian

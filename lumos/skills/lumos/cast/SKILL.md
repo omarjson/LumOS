@@ -4,7 +4,7 @@ description: One Cast button: cast screen, window, file or audio to a TV, phone 
 license: MIT
 metadata:
   lumos_module: 24
-  default: on
+  default: off
   owns_process: yes
 ---
 
@@ -23,7 +23,7 @@ One Cast button: cast screen, window, file or audio to a TV, phone or another Lu
 
 ## Toggle behaviour
 
-Recommended on for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
+Recommended off for a low-RAM computer. Turning the skill off removes it from the prompt index and hides
 its surface; it is never uninstalled. It owns a process, so turning it off also frees roughly 30 MB.
 
 ## Guardian

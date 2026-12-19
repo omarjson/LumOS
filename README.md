@@ -201,6 +201,23 @@ the current Xubuntu image) and captures its four tabs at 1024x600:
 The layout is checked on the real theme and on 2 GB of RAM, where `lumos-zram`
 adds compressed swap (`LUMOS_ZRAM=ok` in the guest log).
 
+## Skills and idle RAM
+
+All 35 skills stay in `/opt/lumos/skills/lumos/` and on the wizard's Skills
+screen. The default set is the 16 prompt-only skills that own no process; the
+heavy skills that run a process start off, and each one is a single switch away:
+Buddy, Brief, Tasks, Butler, Capture, Voice Notes, Phone as Webcam, Gallery,
+Media, Phone Connection, Cast, Repair, Power, Fan Controls and Store, plus the
+four Playful skills (Garden, Dreams, Arcade and Radio).
+
+With those defaults the wizard's own estimate is 0 MB at idle, against 485 MB
+when every process-owning skill started on (the local model is unloaded in both
+figures, and the numbers are estimates, not measurements). The background
+helpers do not add an idle process: the autopilot timer waits inside systemd,
+the setup and resume units are one-shot, the headless unit is inert on a
+desktop, the learning hook runs only inside a Hermes turn, and zram only stores
+pages that get swapped.
+
 ## Requirements
 
 | | |
