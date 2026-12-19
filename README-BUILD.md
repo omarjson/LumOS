@@ -336,7 +336,7 @@ This image is as small as the pinned base and the mandatory payload allow:
 | Xubuntu 24.04.3 payload (the install base this build rewrites) | ~550 MiB compressed in the ISO |
 | Hermes runtime (downloaded on first run, not in the image) | 0 GiB in the ISO |
 | Ollama runtime and weights (downloaded on first run) | 0 GiB in the ISO |
-| LumOS layer (wizard, installer helper, mode/autopilot helpers, Control Center, data packs, 35 skills, wallpapers, CSS) | ~1 MiB |
+| LumOS layer (wizard, installer helper, mode/autopilot helpers, Control Center, data packs, 36 skills, wallpapers, CSS) | ~1 MiB |
 
 Measured, not estimated - run `47181742127` (the run that added headless mode,
 the autopilot and the Control Center):

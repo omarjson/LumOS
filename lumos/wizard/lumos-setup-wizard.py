@@ -1448,7 +1448,7 @@ class Wizard(Gtk.Window):
             "Skills",
             "Every LumOS feature is a Hermes Skill. Skills that run a process "
             "of their own start off to save RAM. Turn on the ones you need; all "
-            "35 stay available.",
+            "36 stay available.",
         )
         self.skill_widgets = {}
         grid = Gtk.Grid()

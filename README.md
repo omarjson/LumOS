@@ -203,7 +203,7 @@ adds compressed swap (`LUMOS_ZRAM=ok` in the guest log).
 
 ## Skills and idle RAM
 
-All 35 skills stay in `/opt/lumos/skills/lumos/` and on the wizard's Skills
+All 36 skills stay in `/opt/lumos/skills/lumos/` and on the wizard's Skills
 screen. The default set is the 16 prompt-only skills that own no process; the
 heavy skills that run a process start off, and each one is a single switch away:
 Buddy, Brief, Tasks, Butler, Capture, Voice Notes, Phone as Webcam, Gallery,
