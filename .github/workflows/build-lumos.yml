@@ -237,7 +237,7 @@ jobs:
               -m 2048 -smp 2 "${ACCEL[@]}" \
               -kernel work/iso/casper/vmlinuz \
               -initrd work/iso/casper/initrd \
-              -append "console=ttyS0,115200n8 systemd.show_status=1 lumos.ramprobe=1 ---" \
+              -append "console=ttyS0,115200n8 systemd.show_status=1 lumos.ramprobe=1 lumos.deskdiveprobe=1 ---" \
               -drive file="$ISO_NAME",media=cdrom,readonly=on \
               -display none -vga std \
               -serial "file:$SERIAL_LOG" \
@@ -287,6 +287,15 @@ jobs:
             exit 1
           else
             echo "::warning::no IDLE_RAM_MB reading captured under TCG within the timeout; not failing the build."
+          fi
+
+          # DeskDive RAM on the 2 GB guest (probe runs only with lumos.deskdiveprobe=1).
+          if grep -q 'DESKDIVE_RSS_MB=' "$SERIAL_CLEAN"; then
+            echo "DeskDive RAM on 2 GB guest: $(grep -o 'DESKDIVE_RSS_MB=[^ ]*' "$SERIAL_CLEAN" | tail -n 1)"
+          elif grep -q 'KVM_AVAILABLE' .kvm-state; then
+            echo "::warning::2 GB guest reached graphical.target but no DESKDIVE_RSS_MB reading was captured."
+          else
+            echo "::warning::no DESKDIVE_RSS_MB reading captured under TCG within the timeout; not failing the build."
           fi
 
       # --- Section 12, step 7 (graphical): the ten wizard screens -----------

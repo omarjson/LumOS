@@ -1,0 +1,102 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# DeskDive RAM probe for the 2 GB QEMU smoke test.
+#
+# Inert in production: lumos-deskdive-ram.service carries
+# ConditionKernelCommandLine=lumos.deskdiveprobe=1, so this runs only when the
+# smoke test asks for it. It waits for the graphical session to settle, fetches
+# the DeskDive binary, runs its resident daemon under the live session user and
+# prints one line the CI assertion greps for:
+#
+#   DESKDIVE_RSS_MB=<mb> (peak RSS of deskdive daemon on 2 GB guest)
+#
+# The figure is the peak resident set of the deskdive process itself, with the
+# local model unloaded. It is a measurement aid for deciding whether to ship
+# DeskDive in LumOS; it is not a product feature.
+set -u
+
+# Double-check the gate even though the unit already conditions on it.
+grep -q 'lumos.deskdiveprobe=1' /proc/cmdline 2>/dev/null || exit 0
+
+# Let the desktop and its first-boot services settle before measuring.
+sleep 60
+
+# Find the graphical session process and recover its display environment.
+session_pid=""
+for p in $(ls /proc 2>/dev/null | grep -E '^[0-9]+$'); do
+  if [ -r "/proc/$p/cmdline" ]; then
+    if tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qiE 'xfce4-session|xfwm4'; then
+      session_pid="$p"
+      break
+    fi
+  fi
+done
+
+if [ -z "$session_pid" ]; then
+  echo "DESKDIVE_RSS_MB=unavailable (no graphical session found)"
+  free -m 2>/dev/null || true
+  exit 0
+fi
+
+session_user=$(ps -o user= -p "$session_pid" 2>/dev/null | tr -d ' ')
+[ -z "$session_user" ] && session_user="xubuntu"
+
+display=$(tr '\0' '\n' < "/proc/$session_pid/environ" 2>/dev/null | sed -n 's/^DISPLAY=//p' | head -n 1)
+xauth=$(tr '\0' '\n' < "/proc/$session_pid/environ" 2>/dev/null | sed -n 's/^XAUTHORITY=//p' | head -n 1)
+[ -z "$display" ] && display=":0"
+if [ -z "$xauth" ]; then
+  uid=$(id -u "$session_user" 2>/dev/null || echo 0)
+  for cand in "/home/$session_user/.Xauthority" "/run/user/$uid/gdm/Xauthority" "/run/user/$uid/.Xauthority"; do
+    if [ -r "$cand" ]; then
+      xauth="$cand"
+      break
+    fi
+  done
+fi
+
+# Fetch the DeskDive binary if it is not already present.
+ddbin=/tmp/deskdive
+if [ ! -x "$ddbin" ]; then
+  url="https://github.com/lymvista/DeskDive/releases/download/v0.4.0/deskdive-x86_64-unknown-linux-gnu.tar.gz"
+  if curl -fsSL --retry 5 --retry-delay 3 --retry-connrefused --connect-timeout 30 -o /tmp/deskdive.tar.gz "$url" 2>/dev/null; then
+    tar -xzf /tmp/deskdive.tar.gz -C /tmp deskdive 2>/dev/null || true
+    chmod +x /tmp/deskdive 2>/dev/null || true
+  fi
+fi
+
+if [ ! -x "$ddbin" ]; then
+  echo "DESKDIVE_RSS_MB=unavailable (download failed)"
+  free -m 2>/dev/null || true
+  exit 0
+fi
+
+# Run the resident daemon under the session user and record its peak RSS.
+: > /tmp/deskdive.log
+runuser -u "$session_user" -- sh -c \
+  "DISPLAY='$display' ${xauth:+XAUTHORITY='$xauth'} exec '$ddbin' daemon run" \
+  >/tmp/deskdive.log 2>&1 &
+ddpid=$!
+
+peak=0
+i=0
+while [ "$i" -lt 30 ]; do
+  if [ -r "/proc/$ddpid/status" ]; then
+    hwm=$(awk '/^VmHWM:/{print $2}' "/proc/$ddpid/status" 2>/dev/null)
+    [ -n "$hwm" ] && peak=$hwm
+  else
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+
+kill "$ddpid" 2>/dev/null
+wait "$ddpid" 2>/dev/null
+
+if [ "$peak" -gt 0 ]; then
+  echo "DESKDIVE_RSS_MB=$((peak / 1024)) (peak RSS of deskdive daemon on 2 GB guest, display=$display)"
+else
+  echo "DESKDIVE_RSS_MB=unavailable (process did not stay up; see /tmp/deskdive.log)"
+  tail -5 /tmp/deskdive.log 2>/dev/null || true
+fi
+free -m 2>/dev/null || true

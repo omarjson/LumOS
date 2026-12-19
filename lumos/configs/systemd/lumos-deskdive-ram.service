@@ -1,0 +1,18 @@
+[Unit]
+Description=LumOS DeskDive RAM probe (CI builds only)
+Documentation=https://github.com/omarjson/LumOS
+# Inert in production: this unit only runs when the kernel command line asks for
+# it (lumos.deskdiveprobe=1), which the 2 GB QEMU smoke test passes. On a
+# normal boot it does nothing, so it never adds RAM load or boot noise.
+ConditionKernelCommandLine=lumos.deskdiveprobe=1
+After=graphical.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=180
+ExecStart=/usr/local/lib/lumos/lumos-deskdive-ram
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=graphical.target

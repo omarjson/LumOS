@@ -346,8 +346,10 @@ for required in \
   opt/lumos/system/lumos-learning-hook \
   opt/lumos/system/lumos-zram \
   opt/lumos/system/lumos-idle-ram \
+  opt/lumos/system/lumos-deskdive-ram \
   opt/lumos/configs/systemd/lumos-zram.service \
   opt/lumos/configs/systemd/lumos-idle-ram.service \
+  opt/lumos/configs/systemd/lumos-deskdive-ram.service \
   opt/lumos/configs/systemd/lumos-headless.service \
   opt/lumos/configs/systemd/lumos-autopilot.service \
   opt/lumos/configs/systemd/lumos-autopilot.timer \
@@ -393,6 +395,11 @@ install -m 0755 "$ROOTFS/opt/lumos/system/lumos-learning-hook" \
 # command line); the 2 GB QEMU smoke test enables it to capture a real figure.
 install -m 0755 "$ROOTFS/opt/lumos/system/lumos-idle-ram" \
   "$ROOTFS/usr/local/lib/lumos/lumos-idle-ram"
+# DeskDive RAM probe: inert in production (gated by lumos.deskdiveprobe=1 on the
+# kernel command line); the 2 GB QEMU smoke test enables it to measure the
+# resident daemon's RAM cost before deciding on integration.
+install -m 0755 "$ROOTFS/opt/lumos/system/lumos-deskdive-ram" \
+  "$ROOTFS/usr/local/lib/lumos/lumos-deskdive-ram"
 install -m 0755 "$ROOTFS/opt/lumos/system/lumos-zram" \
   "$ROOTFS/usr/local/lib/lumos/lumos-zram"
 install -m 0755 "$ROOTFS/opt/lumos/control-center/lumos-control-center.py" \
@@ -485,6 +492,14 @@ chroot "$ROOTFS" systemctl --root=/ enable lumos-idle-ram.service >>"$LOG_FILE" 
 [ -L "$ROOTFS/etc/systemd/system/graphical.target.wants/lumos-idle-ram.service" ] \
   || die "lumos-idle-ram.service is not linked into graphical.target"
 log "IDLE_RAM_PROBE=enabled"
+# DeskDive RAM probe: inert unless lumos.deskdiveprobe=1 is on the kernel command line.
+install -m 0644 "$ROOTFS/opt/lumos/configs/systemd/lumos-deskdive-ram.service" \
+  "$ROOTFS/etc/systemd/system/lumos-deskdive-ram.service"
+chroot "$ROOTFS" systemctl --root=/ enable lumos-deskdive-ram.service >>"$LOG_FILE" 2>&1 \
+  || die "could not enable lumos-deskdive-ram.service"
+[ -L "$ROOTFS/etc/systemd/system/graphical.target.wants/lumos-deskdive-ram.service" ] \
+  || die "lumos-deskdive-ram.service is not linked into graphical.target"
+log "DESKDIVE_RAM_PROBE=enabled"
 # Headless is enabled but inert until lumos-mode headless creates
 # /etc/lumos/headless. The autopilot timer is live: it is the update/learning
 # schedule the Control Center switches on or off.
